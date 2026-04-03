@@ -1,0 +1,203 @@
+---
+title: "vmbackup and vmrestore"
+description: "Tools for creating and restoring backups of VictoriaMetrics data to S3, GCS, Azure Blob, or local storage."
+---
+
+`vmbackup` creates backups of VictoriaMetrics data from instant snapshots without stopping the database. `vmrestore` restores data from those backups. Both tools support incremental transfers to minimize bandwidth costs.
+
+<CardGroup cols={2}>
+  <Card title="Multiple storage backends" icon="cloud">
+    Back up to GCS, S3, Azure Blob Storage, any S3-compatible storage (MinIO, Ceph), or local filesystem.
+  </Card>
+  <Card title="Incremental backups" icon="arrows-rotate">
+    Only transfers changed files — ideal for frequent backups of large datasets.
+  </Card>
+  <Card title="No downtime" icon="circle-check">
+    Backups are taken from immutable instant snapshots, so VictoriaMetrics keeps running.
+  </Card>
+  <Card title="Resumable transfers" icon="play">
+    Interrupted backups and restores automatically resume from where they left off.
+  </Card>
+</CardGroup>
+
+## Supported storage types
+
+| Storage | Example destination |
+|---------|-------------------|
+| Google Cloud Storage | `gs://<bucket>/<path/to/backup>` |
+| Amazon S3 | `s3://<bucket>/<path/to/backup>` |
+| Azure Blob Storage | `azblob://<container>/<path/to/backup>` |
+| S3-compatible (MinIO, Ceph) | `s3://<bucket>/<path>` with `-customS3Endpoint` |
+| Local filesystem | `fs://</absolute/path/to/backup>` |
+
+## vmbackup
+
+### Full backup to GCS
+
+```sh
+./vmbackup \
+  -storageDataPath=/path/to/victoria-metrics-data \
+  -snapshot.createURL=http://localhost:8428/snapshot/create \
+  -dst=gs://<bucket>/<path/to/new/backup>
+```
+
+`vmbackup` automatically creates a snapshot, backs it up, and then removes the snapshot.
+
+### Full backup to S3
+
+```sh
+./vmbackup \
+  -storageDataPath=/path/to/victoria-metrics-data \
+  -snapshot.createURL=http://localhost:8428/snapshot/create \
+  -dst=s3://<bucket>/<path/to/new/backup>
+```
+
+### Backup to local filesystem
+
+```sh
+./vmbackup \
+  -storageDataPath=/path/to/victoria-metrics-data \
+  -snapshot.createURL=http://localhost:8428/snapshot/create \
+  -dst=fs:///mnt/backups/victoria-metrics
+```
+
+### Incremental backup
+
+When `-dst` points to an existing backup, only new or changed data is uploaded:
+
+```sh
+./vmbackup \
+  -storageDataPath=/path/to/victoria-metrics-data \
+  -snapshot.createURL=http://localhost:8428/snapshot/create \
+  -dst=gs://<bucket>/latest
+```
+
+### Accelerated backup using server-side copy
+
+Use `-origin` to perform a server-side copy from an existing backup, avoiding data transfer between storage and `vmbackup`:
+
+```sh
+./vmbackup \
+  -storageDataPath=/path/to/victoria-metrics-data \
+  -snapshot.createURL=http://localhost:8428/snapshot/create \
+  -dst=gs://<bucket>/<path/to/new/backup> \
+  -origin=gs://<bucket>/<path/to/existing/backup>
+```
+
+## Smart backup strategy
+
+<Steps>
+  <Step title="Hourly incremental backup">
+    Run every hour to upload only changed data to a `latest` folder:
+
+    ```sh
+    ./vmbackup \
+      -storageDataPath=/path/to/victoria-metrics-data \
+      -snapshot.createURL=http://localhost:8428/snapshot/create \
+      -dst=gs://<bucket>/latest
+    ```
+  </Step>
+
+  <Step title="Daily full backup via server-side copy">
+    Run once per day to copy `latest` to a dated folder (no data transfer costs):
+
+    ```sh
+    ./vmbackup \
+      -origin=gs://<bucket>/latest \
+      -dst=gs://<bucket>/20240125
+    ```
+  </Step>
+</Steps>
+
+This approach gives you both point-in-time hourly recovery (from `latest`) and daily restore points (from `YYYYMMDD` folders).
+
+## Cluster backup
+
+For a VictoriaMetrics cluster, run `vmbackup` on each `vmstorage` node and write to separate destinations:
+
+```sh
+# vmstorage-1
+./vmbackup \
+  -storageDataPath=/path/to/vmstorage-data \
+  -snapshot.createURL=http://vmstorage1:8482/snapshot/create \
+  -dst=gs://<bucket>/vmstorage-1
+
+# vmstorage-2
+./vmbackup \
+  -storageDataPath=/path/to/vmstorage-data \
+  -snapshot.createURL=http://vmstorage2:8482/snapshot/create \
+  -dst=gs://<bucket>/vmstorage-2
+
+# vmstorage-3
+./vmbackup \
+  -storageDataPath=/path/to/vmstorage-data \
+  -snapshot.createURL=http://vmstorage3:8482/snapshot/create \
+  -dst=gs://<bucket>/vmstorage-3
+```
+
+<Note>
+  For Kubernetes, run `vmbackup` as a sidecar container alongside each `vmstorage` pod so it has direct access to the data directory.
+</Note>
+
+## vmrestore
+
+<Warning>
+  VictoriaMetrics must be stopped before running `vmrestore`. The restore process overwrites the target directory.
+</Warning>
+
+### Restore from GCS
+
+```sh
+./vmrestore \
+  -src=gs://<bucket>/<path/to/backup> \
+  -storageDataPath=/path/to/restore
+```
+
+### Restore from S3
+
+```sh
+./vmrestore \
+  -src=s3://<bucket>/<path/to/backup> \
+  -storageDataPath=/path/to/restore
+```
+
+### Restore from local filesystem
+
+```sh
+./vmrestore \
+  -src=fs:///mnt/backups/victoria-metrics \
+  -storageDataPath=/path/to/restore
+```
+
+After `vmrestore` completes, start VictoriaMetrics pointing at the restored `-storageDataPath`.
+
+## vmbackupmanager (Enterprise)
+
+`vmbackupmanager` automates hourly, daily, weekly, and monthly backups with automatic retention management, built on top of `vmbackup`.
+
+<Note>
+  `vmbackupmanager` is an [Enterprise](https://docs.victoriametrics.com/victoriametrics/enterprise/) feature. See [vmbackupmanager docs](https://docs.victoriametrics.com/victoriametrics/vmbackupmanager/) for details. Request a free [trial license](https://victoriametrics.com/products/enterprise/trial/).
+</Note>
+
+## Key flags
+
+<AccordionGroup>
+  <Accordion title="vmbackup flags">
+    | Flag | Description |
+    |------|-------------|
+    | `-storageDataPath` | Path to VictoriaMetrics data directory (same as the `-storageDataPath` flag passed to VictoriaMetrics) |
+    | `-snapshot.createURL` | URL for creating snapshots (e.g. `http://localhost:8428/snapshot/create`) |
+    | `-dst` | Destination path for the backup |
+    | `-origin` | Source path for server-side copy acceleration |
+    | `-concurrency` | Number of concurrent upload workers (default `10`) |
+    | `-maxBytesPerSecond` | Rate limit for uploads |
+  </Accordion>
+  <Accordion title="vmrestore flags">
+    | Flag | Description |
+    |------|-------------|
+    | `-src` | Source backup path |
+    | `-storageDataPath` | Directory where data will be restored |
+    | `-concurrency` | Number of concurrent download workers (default `10`) |
+    | `-maxBytesPerSecond` | Rate limit for downloads |
+  </Accordion>
+</AccordionGroup>

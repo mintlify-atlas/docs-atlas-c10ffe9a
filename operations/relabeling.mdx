@@ -1,0 +1,239 @@
+---
+title: "Relabeling"
+description: "Transform, filter, and route metrics using Prometheus-compatible relabeling rules — with VictoriaMetrics extensions for more expressive and readable configs."
+---
+
+Relabeling lets you control which metrics are collected, how they are labeled, and where they are sent. VictoriaMetrics and vmagent support Prometheus-compatible relabeling with additional enhancements for more expressive rules.
+
+## Relabeling stages
+
+Relabeling happens at three distinct points in the pipeline:
+
+<Steps>
+  <Step title="Service discovery (target relabeling)">
+    Applied via `relabel_configs` in the scrape config. Runs before scraping begins and determines **which targets** are scraped and what labels they carry.
+
+    ```yaml
+    global:
+      relabel_configs:          # applied to all targets
+
+    scrape_configs:
+      - job_name: "my-job"
+        relabel_configs:        # applied only to this job's targets
+    ```
+  </Step>
+
+  <Step title="Scraping (metric relabeling)">
+    Applied via `metric_relabel_configs`. Runs after scraping and operates on **individual metrics** from that scrape — use it to filter or rename series before storage.
+
+    ```yaml
+    scrape_configs:
+      - job_name: "my-job"
+        metric_relabel_configs: # applied to metrics scraped from this job
+    ```
+  </Step>
+
+  <Step title="Remote write (output relabeling)">
+    Applied in vmagent before metrics are forwarded to a remote storage destination.
+
+    - `-remoteWrite.relabelConfig` — applied to all metrics before they reach any remote write target.
+    - `-remoteWrite.urlRelabelConfig` — applied to metrics sent to a specific remote write URL.
+
+    This stage is useful for routing different subsets of metrics to different backends (e.g. prod vs. dev clusters).
+  </Step>
+</Steps>
+
+## Key actions
+
+<AccordionGroup>
+  <Accordion title="keep — keep only matching metrics or targets">
+    Retains entries whose labels match the selector; everything else is dropped.
+
+    ```yaml
+    # Keep only node_memory_MemAvailable_bytes from host123
+    - if: 'node_memory_MemAvailable_bytes{instance="host123"}'
+      action: keep
+    ```
+
+    Equivalent Prometheus-compatible form:
+    ```yaml
+    - action: keep
+      source_labels: [__name__, instance]
+      regex: "node_memory_MemAvailable_bytes;host123"
+    ```
+  </Accordion>
+
+  <Accordion title="drop — drop matching metrics or targets">
+    Drops entries whose labels match the selector; everything else is kept.
+
+    ```yaml
+    # Drop all pods with names starting with test-
+    - if: '{__meta_kubernetes_pod_name=~"test-.*"}'
+      action: drop
+    ```
+  </Accordion>
+
+  <Accordion title="replace — rewrite or create labels">
+    Reads `source_labels`, applies `regex`, and writes the result to `target_label`. The VictoriaMetrics `replacement` field supports `{{label_name}}` interpolation.
+
+    ```yaml
+    # Combine instance and job into a new fullname label
+    - target_label: "fullname"
+      replacement: "{{instance}}-{{job}}"
+    ```
+
+    Standard Prometheus form — extract port from address:
+    ```yaml
+    - source_labels: [__address__]
+      regex: '([^:]+)(?::\d+)?'
+      replacement: '$1:9100'
+      target_label: __address__
+    ```
+  </Accordion>
+
+  <Accordion title="labelmap — copy labels matching a regex">
+    Creates new labels by matching existing label **names** against a regex. Useful for promoting discovery metadata into first-class labels.
+
+    ```yaml
+    # Promote all __meta_kubernetes_pod_label_* labels to plain labels
+    - action: labelmap
+      regex: __meta_kubernetes_pod_label_(.+)
+    ```
+  </Accordion>
+
+  <Accordion title="labeldrop / labelkeep — remove unwanted labels">
+    `labeldrop` removes labels whose names match the regex. `labelkeep` removes all labels whose names do not match.
+
+    ```yaml
+    # Remove internal __meta_ labels after service discovery
+    - action: labeldrop
+      regex: __meta_.+
+    ```
+
+    ```yaml
+    # Keep only job, instance, and __name__
+    - action: labelkeep
+      regex: "(job|instance|__name__)"
+    ```
+  </Accordion>
+
+  <Accordion title="keep_metrics / drop_metrics — filter by metric name">
+    VictoriaMetrics-specific shorthand for filtering metrics by name without specifying `source_labels`.
+
+    ```yaml
+    # Keep only two specific metrics
+    - action: keep_metrics
+      regex: "http_requests_total|node_memory_Active_bytes"
+    ```
+
+    ```yaml
+    # Drop Go runtime and process metrics
+    - action: drop_metrics
+      regex: "go_gc_duration_seconds|process_cpu_seconds_total"
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Practical examples
+
+### Drop high-cardinality labels before storage
+
+Remove `path` and `user_id` labels from `http_requests_total` to prevent cardinality explosion:
+
+```yaml
+scrape_configs:
+  - job_name: "api"
+    metric_relabel_configs:
+      - action: labeldrop
+        regex: "(path|user_id)"
+```
+
+### Route prod metrics to a separate backend
+
+In vmagent, send only `env=prod` metrics to the production cluster:
+
+```yaml
+# remotewrite-relabel.yaml
+- if: '{env!="prod"}'
+  action: drop
+```
+
+```sh
+./vmagent \
+  -remoteWrite.url=http://prod-vm:8428/api/v1/write \
+  -remoteWrite.urlRelabelConfig=remotewrite-relabel.yaml
+```
+
+### Add labels from Kubernetes pod metadata
+
+Promote the `app` pod label to a standard metric label during Kubernetes scraping:
+
+```yaml
+scrape_configs:
+  - job_name: "kubernetes-pods"
+    kubernetes_sd_configs:
+      - role: pod
+    relabel_configs:
+      - action: labelmap
+        regex: __meta_kubernetes_pod_label_(.+)
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+```
+
+### Replace dashes with underscores in metric names
+
+Use `replace_all` (VictoriaMetrics extension) to normalize metric names:
+
+```yaml
+- action: replace_all
+  source_labels: ["__name__"]
+  target_label: "__name__"
+  regex: "-"
+  replacement: "_"
+```
+
+### Use the `if` filter (VictoriaMetrics extension)
+
+The `if` field is a concise alternative to combining `source_labels` + `regex`. It accepts one or more [time series selectors](https://docs.victoriametrics.com/victoriametrics/keyconcepts/#filtering):
+
+```yaml
+# Add team=infra label to metrics from job=api OR instance=web-1
+- target_label: team
+  replacement: infra
+  if:
+    - '{job="api"}'
+    - '{instance="web-1"}'
+```
+
+## VictoriaMetrics relabeling extensions
+
+In addition to Prometheus-compatible actions, VictoriaMetrics adds:
+
+| Action | Description |
+|---|---|
+| `replace_all` | Replaces all regex matches in `source_labels`, not just the first |
+| `labelmap_all` | Like `labelmap` but replaces all regex matches in label names |
+| `keep_if_equal` | Keeps entry only if all `source_labels` have the same value |
+| `drop_if_equal` | Drops entry if all `source_labels` have the same value |
+| `keep_if_contains` | Keeps entry if `target_label` contains all values from `source_labels` |
+| `drop_if_contains` | Drops entry if `target_label` contains all values from `source_labels` |
+| `keep_metrics` | Keeps metrics whose `__name__` matches `regex` |
+| `drop_metrics` | Drops metrics whose `__name__` matches `regex` |
+| `graphite` | Extracts labels from Graphite-style metric names using glob patterns |
+
+## Debugging relabeling rules
+
+VictoriaMetrics and vmagent expose a UI for inspecting how relabeling rules are applied:
+
+- **`/targets`** — shows active scrape targets with final labels after relabeling. Click the "debug relabeling" link for a step-by-step trace.
+- **`/service-discovery`** — shows all discovered targets before relabeling, including dropped ones.
+
+<Note>
+  The `/service-discovery` page and pre-relabeling labels in `/targets` require starting vmagent with `-promscrape.dropOriginalLabels=false`.
+</Note>
+
+<Tip>
+  Use the [VictoriaMetrics relabeling playground](https://play.victoriametrics.com/select/0/prometheus/graph/#/relabeling) to test rules interactively before deploying them.
+</Tip>

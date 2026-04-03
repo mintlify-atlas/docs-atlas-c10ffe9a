@@ -1,0 +1,269 @@
+---
+title: "vmalert"
+description: "Alerting and recording rules engine compatible with Prometheus rules"
+---
+
+`vmalert` executes alerting and recording rules against a configured datasource, sends alert notifications to Alertmanager, and persists recording rule results via remote write. It is heavily inspired by Prometheus and aims to be compatible with its rule syntax.
+
+<CardGroup cols={2}>
+  <Card title="Prometheus rule compatibility" icon="check">
+    Supports the standard Prometheus alerting and recording rule format with MetricsQL extensions.
+  </Card>
+  <Card title="Alertmanager integration" icon="bell">
+    Sends firing alerts to one or more Alertmanager instances with support for HA replicas.
+  </Card>
+  <Card title="Recording rules" icon="pen-to-square">
+    Persists precomputed query results as new time series via remote write.
+  </Card>
+  <Card title="State persistence across restarts" icon="arrow-rotate-right">
+    Restores alert state on startup via remote read to avoid flapping after process restarts.
+  </Card>
+</CardGroup>
+
+## Quick start
+
+<Steps>
+  <Step title="Prepare a rules file">
+    Create a YAML file containing your alerting or recording rules (see the [rules format](#rules-format) section below).
+  </Step>
+  <Step title="Run vmalert">
+    ```bash
+    ./bin/vmalert \
+      -rule=alert.rules \
+      -datasource.url=http://localhost:8428 \
+      -notifier.url=http://localhost:9093 \
+      -remoteWrite.url=http://localhost:8428 \
+      -remoteRead.url=http://localhost:8428 \
+      -external.label=cluster=east-1 \
+      -external.label=replica=a
+    ```
+  </Step>
+  <Step title="Validate your rules (dry run)">
+    Check rule syntax without running evaluations:
+
+    ```bash
+    ./bin/vmalert -rule=alert.rules -dryRun
+    ```
+  </Step>
+</Steps>
+
+### Key flags
+
+| Flag | Description |
+|------|-------------|
+| `-rule` | Path to rule file(s). Supports wildcards and HTTP URLs. |
+| `-datasource.url` | Prometheus HTTP API compatible endpoint to run queries against. |
+| `-notifier.url` | Alertmanager URL for sending alert notifications. Repeatable for HA. |
+| `-remoteWrite.url` | Remote write endpoint to persist recording rule results and alert state. |
+| `-remoteRead.url` | MetricsQL compatible endpoint to restore alert state from on startup. |
+| `-external.label` | Extra label applied to every rule result. Repeatable. |
+| `-evaluationInterval` | Default evaluation interval for all rule groups (default: `1m`). |
+
+## Rules format
+
+Rules are grouped in YAML files. Each file may contain any number of groups:
+
+```yaml
+groups:
+  - name: example-group
+    interval: 1m
+    rules:
+      - alert: HighCPU
+        expr: cpu_usage_percent > 90
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High CPU on {{ .Labels.instance }}"
+          description: "CPU usage is {{ $value }}% on {{ .Labels.instance }}"
+```
+
+### Alerting rules
+
+```yaml
+# The name of the alert. Must be a valid metric name.
+alert: <string>
+
+# PromQL/MetricsQL expression to evaluate.
+expr: <string>
+
+# Duration for which the condition must hold before firing.
+[ for: <duration> | default = 0s ]
+
+# Continue firing for this long after the condition clears.
+[ keep_firing_for: <duration> | default = 0s ]
+
+# Labels to add or overwrite for each alert.
+labels:
+  [ <labelname>: <tmpl_string> ]
+
+# Annotations supporting Go templating.
+annotations:
+  [ <labelname>: <tmpl_string> ]
+```
+
+A realistic alerting rule example:
+
+```yaml
+groups:
+  - name: node-alerts
+    interval: 30s
+    rules:
+      - alert: NodeDiskRunningFull
+        expr: |
+          (node_filesystem_avail_bytes{fstype!~"tmpfs|fuse.lxcfs"}
+            / node_filesystem_size_bytes{fstype!~"tmpfs|fuse.lxcfs"}) < 0.1
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Disk almost full on {{ .Labels.instance }}"
+          description: >
+            Filesystem {{ .Labels.mountpoint }} on {{ .Labels.instance }}
+            has less than 10% free space. Current value: {{ $value | humanizePercentage }}.
+
+      - alert: NodeDown
+        expr: up{job="node"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Node {{ .Labels.instance }} is down"
+```
+
+### Recording rules
+
+Recording rules precompute expensive expressions and store the results as new time series. Requires `-remoteWrite.url`.
+
+```yaml
+# The name of the output time series. Must be a valid metric name.
+record: <string>
+
+# MetricsQL expression whose result is stored.
+expr: <string>
+
+# Labels to add or overwrite before storing the result.
+labels:
+  [ <labelname>: <labelvalue> ]
+```
+
+Example:
+
+```yaml
+groups:
+  - name: recording-rules
+    interval: 5m
+    rules:
+      - record: job:http_requests:rate5m
+        expr: sum(rate(http_requests_total[5m])) by (job)
+
+      - record: instance:node_cpu_utilisation:rate5m
+        expr: >
+          1 - avg without (cpu, mode) (
+            rate(node_cpu_seconds_total{mode="idle"}[5m])
+          )
+```
+
+<Warning>
+  Recording rules results are written asynchronously. Do not chain recording rules within the same group where the output of one rule is the input of the next — use separate groups with appropriate evaluation offsets instead.
+</Warning>
+
+### Group configuration
+
+```yaml
+groups:
+  - name: <string>
+
+    # Override the global evaluation interval for this group.
+    [ interval: <duration> ]
+
+    # Adjust evaluation time to compensate for query latency from the datasource.
+    [ eval_delay: <duration> ]
+
+    # Maximum number of alerts or recording results a single rule can produce.
+    [ limit: <integer> ]
+
+    # Number of rules to evaluate concurrently within this group.
+    [ concurrency: <integer> | default = 1 ]
+
+    # Optional HTTP params applied to all rule queries in this group.
+    params:
+      [ <string>: [<string>, ...] ]
+
+    rules:
+      [ - <rule> ... ]
+```
+
+## Alertmanager integration
+
+Pass one or more `-notifier.url` flags for Alertmanager HA:
+
+```bash
+./bin/vmalert \
+  -rule=alert.rules \
+  -datasource.url=http://localhost:8428 \
+  -notifier.url=http://alertmanager-1:9093 \
+  -notifier.url=http://alertmanager-2:9093 \
+  -remoteWrite.url=http://localhost:8428
+```
+
+`vmalert` sends alerts to all configured notifiers simultaneously.
+
+## High-availability setup
+
+Run multiple `vmalert` replicas pointing at the same datasource and Alertmanager. Use `-external.label` to differentiate replicas, and configure Alertmanager's deduplication to suppress duplicate alerts:
+
+```bash
+# Replica A
+./bin/vmalert \
+  -rule=alert.rules \
+  -datasource.url=http://victoriametrics:8428 \
+  -notifier.url=http://alertmanager:9093 \
+  -remoteWrite.url=http://victoriametrics:8428 \
+  -remoteRead.url=http://victoriametrics:8428 \
+  -external.label=replica=a
+
+# Replica B
+./bin/vmalert \
+  -rule=alert.rules \
+  -datasource.url=http://victoriametrics:8428 \
+  -notifier.url=http://alertmanager:9093 \
+  -remoteWrite.url=http://victoriametrics:8428 \
+  -remoteRead.url=http://victoriametrics:8428 \
+  -external.label=replica=b
+```
+
+## Alert state persistence
+
+`vmalert` holds alert state in memory. On restart, state is restored from remote storage if both flags are set:
+
+- `-remoteWrite.url` — persists `ALERTS` and `ALERTS_FOR_STATE` time series on each evaluation.
+- `-remoteRead.url` — queries `ALERTS_FOR_STATE` on startup to restore pending/firing state.
+
+<Warning>
+  State restoration fails silently if the relevant time series are missing in `-remoteRead.url` or were last updated more than 1 hour ago (controlled by `-remoteRead.lookback`).
+</Warning>
+
+## Annotation templating
+
+Annotations support Go templating with the following variables:
+
+| Variable | Description |
+|----------|-------------|
+| `$value` | Current numeric value of the alert expression. |
+| `$labels` | Map of labels on the current alert. |
+| `$activeAt` | Time when the alert became active. |
+| `$expr` | The alert expression string. |
+| `$externalLabels` | Labels from `-external.label` flags. |
+| `$externalURL` | Value of `-external.url` flag. |
+
+Example annotation using templating:
+
+```yaml
+annotations:
+  summary: "High error rate on {{ .Labels.job }}"
+  description: >
+    {{ .Labels.instance }} error rate is {{ $value | humanizePercentage }}.
+    Alert has been active since {{ $activeAt | humanizeTimestamp }}.
+  runbook: "https://wiki.example.com/runbooks/{{ .Labels.alertname }}"
+```

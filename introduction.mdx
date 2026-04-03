@@ -1,0 +1,95 @@
+---
+title: Introduction
+description: VictoriaMetrics is a fast, cost-effective, and scalable time series database and monitoring solution.
+---
+
+VictoriaMetrics is a high-performance time series database and monitoring platform designed for production workloads at any scale. It serves as a drop-in replacement for Prometheus and Graphite, while delivering significantly better performance and lower resource usage.
+
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Get VictoriaMetrics running in minutes with Docker or a binary release
+  </Card>
+  <Card title="Key Concepts" icon="lightbulb" href="/key-concepts">
+    Understand metrics, time series, queries, and VictoriaMetrics data model
+  </Card>
+  <Card title="Single-Node Deployment" icon="server" href="/deployment/single-node">
+    Deploy the all-in-one single-node version for most use cases
+  </Card>
+  <Card title="Cluster Deployment" icon="network-wired" href="/deployment/cluster">
+    Scale horizontally with the distributed cluster architecture
+  </Card>
+  <Card title="MetricsQL Reference" icon="code" href="/reference/metricsql">
+    Explore MetricsQL — VictoriaMetrics' powerful query language
+  </Card>
+  <Card title="API Reference" icon="brackets-curly" href="/reference/api">
+    Full HTTP API documentation for ingestion and querying
+  </Card>
+</CardGroup>
+
+## Why VictoriaMetrics?
+
+VictoriaMetrics was built to solve the performance and cost challenges that arise when running Prometheus at scale. It delivers dramatic improvements in resource efficiency without sacrificing compatibility.
+
+<CardGroup cols={2}>
+  <Card title="20x faster ingestion" icon="bolt">
+    Outperforms InfluxDB and TimescaleDB on data ingestion benchmarks
+  </Card>
+  <Card title="7x less RAM" icon="memory">
+    Uses up to 7x less RAM than Prometheus, Thanos, or Cortex
+  </Card>
+  <Card title="70x better compression" icon="compress">
+    Stores 70x more data points per GB compared to TimescaleDB
+  </Card>
+  <Card title="PromQL compatible" icon="check">
+    MetricsQL is fully backwards-compatible with PromQL
+  </Card>
+</CardGroup>
+
+## Deployment options
+
+<Tabs>
+  <Tab title="Single-Node">
+    The single-node version is an all-in-one binary that handles metric ingestion, storage, and querying. It scales vertically and handles millions of active time series on a single machine.
+
+    **Best for**: Teams ingesting less than ~1M data points per second, or those wanting the simplest operational model.
+
+    [Learn more about single-node deployment →](/deployment/single-node)
+  </Tab>
+  <Tab title="Cluster">
+    The cluster version splits responsibilities across three services — `vminsert`, `vmstorage`, and `vmselect` — enabling horizontal scaling.
+
+    **Best for**: High-ingestion workloads exceeding 1M data points per second, or environments requiring independent scaling of read and write paths.
+
+    [Learn more about cluster deployment →](/deployment/cluster)
+  </Tab>
+  <Tab title="Cloud">
+    VictoriaMetrics Cloud is a fully-managed hosted service. Pick a deployment size and skip all DevOps overhead — no configuration tuning, backup management, or upgrades required.
+
+    **Best for**: Teams that want VictoriaMetrics without infrastructure management.
+  </Tab>
+</Tabs>
+
+## Ecosystem components
+
+VictoriaMetrics ships with a full suite of operational tools:
+
+| Component | Purpose |
+|-----------|---------|
+| [vmagent](/components/vmagent) | Lightweight metric scraping agent with remote write |
+| [vmalert](/components/vmalert) | Alerting and recording rules engine |
+| [vmauth](/components/vmauth) | Authentication proxy with routing and load balancing |
+| [vmgateway](/components/vmgateway) | Enterprise gateway with rate limiting and access control |
+| [vmbackup](/components/vmbackup) | Backup tool for point-in-time data protection |
+| [vmctl](/components/vmctl) | CLI for data migration and import |
+
+## Protocol support
+
+VictoriaMetrics ingests data from any monitoring stack:
+
+- **[Prometheus](/integrations/prometheus)** — remote write and scraping
+- **[Grafana](/integrations/grafana)** — native datasource plugin
+- **[InfluxDB](/integrations/influxdb)** — line protocol over HTTP, TCP, and UDP
+- **[OpenTelemetry](/integrations/opentelemetry)** — OTLP metrics
+- **[DataDog](/integrations/datadog)** — DataDog agent protocol
+- **Graphite** — plaintext protocol with tag support
+- **OpenTSDB** — HTTP and telnet protocols

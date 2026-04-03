@@ -1,0 +1,190 @@
+---
+title: MetricsQL
+description: MetricsQL is VictoriaMetrics' query language, fully backwards-compatible with PromQL and extended with additional features.
+---
+
+MetricsQL is the query language implemented by VictoriaMetrics. It is inspired by [PromQL](https://prometheus.io/docs/prometheus/latest/querying/basics/) and is fully backwards-compatible with it — existing Grafana dashboards and Prometheus alerting rules work without modification.
+
+<Note>
+  MetricsQL can be explored interactively at the [VictoriaMetrics playground](https://play.victoriametrics.com/select/accounting/1/6a716b0f-38bc-4856-90ce-448fd713e3fe/prometheus/graph/) or via [vmui](/deployment/single-node#vmui) on your own instance.
+</Note>
+
+## Differences from PromQL
+
+MetricsQL improves on PromQL in several ways:
+
+<AccordionGroup>
+  <Accordion title="More accurate rate() and increase()">
+    MetricsQL takes into account the last raw sample before the lookbehind window for `increase()` and `rate()` functions. This returns the exact results users expect, instead of the incomplete results Prometheus returns when it misses the increase between the last sample before the window and the first sample inside it.
+
+    MetricsQL also never extrapolates `rate()` and `increase()` results, so it always returns integer results for `increase()` over slow-changing integer counters.
+  </Accordion>
+  <Accordion title="Non-empty responses for small step values">
+    MetricsQL returns expected non-empty responses for `rate()` when Grafana or vmui passes `step` values smaller than the interval between raw samples to `/api/v1/query_range`.
+  </Accordion>
+  <Accordion title="Metric names preserved after functions">
+    MetricsQL keeps metric names after applying functions that don't change the meaning of the original time series. For example, `min_over_time(foo)` or `round(foo)` keeps the `foo` metric name in the result.
+  </Accordion>
+  <Accordion title="NaN values removed from output">
+    MetricsQL removes all `NaN` values from output. Queries like `(-1)^0.5` return empty results instead of a series of `NaN` values.
+  </Accordion>
+</AccordionGroup>
+
+## MetricsQL extensions
+
+MetricsQL adds the following capabilities on top of PromQL:
+
+### Multiple `or` filters in label selectors
+
+```promql
+{env="prod", job="app" or env="staging", job="app"}
+```
+
+This selects time series matching either `{env="prod", job="app"}` or `{env="staging", job="app"}`.
+
+### Optional lookbehind window
+
+The lookbehind window in square brackets can be omitted. VictoriaMetrics automatically selects it based on the `step` and real scrape interval:
+
+```promql
+# Both are equivalent in Grafana
+rate(node_network_receive_bytes_total)
+rate(node_network_receive_bytes_total[$__interval])
+```
+
+### Match against multiple constants
+
+```promql
+# Returns metrics where status_code is 300, 301, or 304
+status_code == (300, 301, 304)
+```
+
+### Copy all labels with `group_left(*)`
+
+```promql
+kube_pod_info * on(namespace) group_left(*) prefix "ns_" kube_namespace_labels
+```
+
+Copies all namespace-related labels from `kube_namespace_labels` to `kube_pod_info`, with a `ns_` prefix.
+
+### Graphite-compatible filters
+
+```promql
+{__graphite__="foo.*.bar"}
+```
+
+### Step-relative durations with `Ni` syntax
+
+```promql
+# 10 steps back, offset 5 steps
+rate(metric[10i] offset 5i)
+```
+
+### Numeric suffixes
+
+```promql
+# 8000 bytes/s limit
+rate(bytes_total[5m]) < 8K
+
+# 1.5 GiB threshold
+memory_used > 1.5Gi
+```
+
+### `@ end()` and `@ start()` modifiers
+
+```promql
+# Calculate sum at the end of the time range
+sum(foo) @ end()
+
+# Calculate at end minus 1 hour
+foo @ (end() - 1h)
+```
+
+### Aggregate function `limit`
+
+```promql
+# Return at most 3 output series
+sum(requests_total) by (service) limit 3
+```
+
+## Key functions
+
+### Rate and increase
+
+```promql
+# Per-second rate of increase
+rate(http_requests_total[5m])
+
+# Total increase over window
+increase(http_requests_total[1h])
+
+# Instant rate (no window needed in MetricsQL)
+rate(http_requests_total)
+```
+
+### Aggregation
+
+```promql
+# Sum across all instances, grouped by job
+sum(rate(http_requests_total[5m])) by (job)
+
+# 99th percentile latency
+histogram_quantile(0.99, rate(http_request_duration_seconds_bucket[5m]))
+
+# Top 5 highest memory consumers
+topk(5, process_resident_memory_bytes)
+```
+
+### Label manipulation
+
+```promql
+# Add or replace a label
+label_replace(up, "host", "$1", "instance", "([^:]+):.*")
+
+# Join labels from another metric
+metric_a * on(instance) group_left(region) metric_b
+```
+
+### Time-based functions
+
+```promql
+# Value 24 hours ago
+metric offset 24h
+
+# Forecast using linear regression
+predict_linear(disk_free_bytes[1h], 4*3600)
+```
+
+## Querying via HTTP API
+
+MetricsQL queries are executed through the standard Prometheus HTTP API:
+
+**Instant query:**
+```bash
+curl 'http://localhost:8428/api/v1/query?query=rate(http_requests_total[5m])&time=now'
+```
+
+**Range query:**
+```bash
+curl 'http://localhost:8428/api/v1/query_range?query=rate(http_requests_total[5m])&start=2h&end=now&step=60s'
+```
+
+See the full [API reference](/reference/api) for all available endpoints and parameters.
+
+## WITH expressions
+
+MetricsQL supports `WITH` expressions to avoid repetition in complex queries:
+
+```promql
+WITH (
+  rate5m(x) = rate(x[5m]),
+  selector = {job="app", env="prod"}
+)
+sum(rate5m(http_requests_total{selector})) by (status)
+```
+
+## Resources
+
+- [PromQL tutorial for beginners](https://medium.com/@valyala/promql-tutorial-for-beginners-9ab455142085)
+- [MetricsQL vs PromQL compliance article](https://medium.com/@romanhavronenko/victoriametrics-promql-compliance-d4318203f51e)
+- [Key concepts — querying](/key-concepts)

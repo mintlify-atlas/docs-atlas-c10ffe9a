@@ -1,0 +1,114 @@
+---
+title: Grafana integration
+description: Connect Grafana to VictoriaMetrics using the native VictoriaMetrics datasource plugin or the built-in Prometheus datasource.
+---
+
+VictoriaMetrics integrates with Grafana using either the native [VictoriaMetrics datasource plugin](https://grafana.com/grafana/plugins/victoriametrics-metrics-datasource/) or the built-in [Prometheus datasource](https://grafana.com/docs/grafana/latest/datasources/prometheus/).
+
+<Tip>
+Try the [VictoriaMetrics Grafana demo playground](https://play-grafana.victoriametrics.com) to explore pre-built dashboards before setting up your own.
+</Tip>
+
+## Native VictoriaMetrics datasource
+
+The native datasource plugin supports both [PromQL](https://prometheus.io/docs/prometheus/latest/querying/basics/) and [MetricsQL](https://docs.victoriametrics.com/victoriametrics/metricsql/), and provides a richer query builder experience tailored to VictoriaMetrics.
+
+### Install the plugin
+
+<Tabs>
+  <Tab title="Grafana CLI">
+    ```bash
+    grafana-cli plugins install victoriametrics-metrics-datasource
+    ```
+    Then restart Grafana for the plugin to load.
+  </Tab>
+  <Tab title="Docker (environment variable)">
+    Pass the plugin ID via the `GF_INSTALL_PLUGINS` environment variable when running the Grafana container:
+    ```bash
+    docker run -d \
+      -e GF_INSTALL_PLUGINS=victoriametrics-metrics-datasource \
+      -p 3000:3000 \
+      grafana/grafana
+    ```
+  </Tab>
+  <Tab title="Helm (grafana chart)">
+    Add the plugin to your Grafana Helm values:
+    ```yaml
+    plugins:
+      - victoriametrics-metrics-datasource
+    ```
+  </Tab>
+</Tabs>
+
+### Add the datasource
+
+<Steps>
+  <Step title="Open datasource settings">
+    In Grafana, navigate to **Configuration → Data sources → Add data source** and search for "VictoriaMetrics".
+  </Step>
+  <Step title="Set the URL">
+    For single-node VictoriaMetrics:
+    ```text
+    http://<victoriametrics-addr>:8428
+    ```
+    For the cluster version, use the vmselect address:
+    ```text
+    http://<vmselect-addr>:8481/select/<tenant>/prometheus
+    ```
+    Replace `<vmselect-addr>` with the vmselect hostname, and `<tenant>` based on your [multitenancy settings](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/#multitenancy).
+  </Step>
+  <Step title="Save and test">
+    Click **Save & test** to verify connectivity. Grafana will confirm whether the datasource is reachable.
+  </Step>
+</Steps>
+
+<Note>
+Creating a datasource may require admin permissions in Grafana. If the option is not visible, contact your Grafana administrator.
+</Note>
+
+The VictoriaMetrics datasource plugin is open source and available on [GitHub](https://github.com/VictoriaMetrics/victoriametrics-datasource). See the [full plugin docs](https://docs.victoriametrics.com/victoriametrics/integrations/grafana/datasource/) for advanced configuration.
+
+## Prometheus datasource (built-in)
+
+If you prefer to use Grafana's built-in Prometheus datasource, VictoriaMetrics is fully compatible.
+
+<Steps>
+  <Step title="Add a Prometheus datasource">
+    In Grafana, go to **Configuration → Data sources → Add data source** and select "Prometheus".
+  </Step>
+  <Step title="Set the URL">
+    Use the same URL as for the VictoriaMetrics datasource:
+    ```text
+    http://<victoriametrics-addr>:8428
+    ```
+  </Step>
+  <Step title="Set the Prometheus version">
+    In the **Type and version** section, set the type to "Prometheus" and the version to at least **2.24.x**. This enables Grafana to use a more efficient API for fetching label values.
+  </Step>
+  <Step title="Save and test">
+    Click **Save & test** to confirm the connection.
+  </Step>
+</Steps>
+
+## Multi-tenant access with vmauth and OIDC
+
+[vmauth](https://docs.victoriametrics.com/victoriametrics/vmauth/) can proxy Grafana datasource requests and enforce per-user multi-tenant access using JWT tokens from an OIDC provider.
+
+When Grafana is configured with OAuth, enable **Forward OAuth identity** on the datasource so Grafana forwards the user's JWT to vmauth with each query. vmauth validates the token and uses the `vm_access` claim to route requests to the correct tenant — users only see metrics belonging to their tenant.
+
+See the [Multi-Tenant Access with Grafana & OIDC guide](https://docs.victoriametrics.com/guides/grafana-vmauth-openid-configuration/) and [JWT token auth proxy](https://docs.victoriametrics.com/victoriametrics/vmauth/#jwt-token-auth-proxy) for a full walkthrough.
+
+## Choosing between datasource plugins
+
+<AccordionGroup>
+  <Accordion title="When to use the native VictoriaMetrics datasource">
+    - You want to use MetricsQL extensions not available in PromQL.
+    - You want a query builder optimized for VictoriaMetrics-specific features.
+    - You are running VictoriaMetrics as your primary metrics backend.
+  </Accordion>
+  <Accordion title="When to use the Prometheus datasource">
+    - You are migrating from Prometheus and want to minimize changes.
+    - Your dashboards and alerts are already written in PromQL.
+    - You prefer to avoid installing additional Grafana plugins.
+  </Accordion>
+</AccordionGroup>

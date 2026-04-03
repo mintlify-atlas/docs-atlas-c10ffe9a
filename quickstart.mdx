@@ -1,80 +1,172 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+title: Quick start
+description: Get VictoriaMetrics up and running in minutes
 ---
 
-## Get started in three steps
+VictoriaMetrics is available as a single-node binary, a Docker image, and a horizontally scalable cluster. This guide gets the single-node version running and shows you how to send and query metrics.
 
-Get your documentation site running locally and make your first customization.
+## Install and start
 
-### Step 1: Set up your local environment
+<Steps>
+  <Step title="Pull and run the Docker image">
+    The fastest way to start VictoriaMetrics is with Docker. The command below mounts a local data directory, exposes port `8428`, and enables self-scraping so you have metrics to query immediately.
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+    ```bash
+    docker pull victoriametrics/victoria-metrics:v1.139.0
+    docker run -it --rm \
+      -v `pwd`/victoria-metrics-data:/victoria-metrics-data \
+      -p 8428:8428 \
+      victoriametrics/victoria-metrics:v1.139.0 \
+      --selfScrapeInterval=5s \
+      -storageDataPath=victoria-metrics-data
+    ```
 
-### Step 2: Deploy your changes
+    When the server is ready you will see:
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+    ```
+    started server at http://0.0.0.0:8428/
+    partition "2025_03" has been created
+    ```
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+    <Note>
+      The `--selfScrapeInterval=5s` flag makes VictoriaMetrics scrape its own metrics every 5 seconds. Wait about 30 seconds after startup before querying — that gives the first scrape results time to accumulate.
+    </Note>
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+    Alternatively, install using a binary (Linux example):
 
-### Step 3: Go live
+    <CodeGroup>
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+    ```bash Extract binary
+    sudo tar -xvf <victoriametrics-archive> -C /usr/local/bin
+    ```
 
-## Next steps
+    ```bash Create system user and data directory
+    sudo useradd -s /usr/sbin/nologin victoriametrics
+    sudo mkdir -p /var/lib/victoria-metrics
+    sudo chown -R victoriametrics:victoriametrics /var/lib/victoria-metrics
+    ```
 
-Now that you have your docs running, explore these key features:
+    ```bash Create and enable the systemd service
+    sudo bash -c 'cat <<END >/etc/systemd/system/victoriametrics.service
+    [Unit]
+    Description=VictoriaMetrics service
+    After=network.target
+
+    [Service]
+    Type=simple
+    User=victoriametrics
+    Group=victoriametrics
+    ExecStart=/usr/local/bin/victoria-metrics-prod \
+      -storageDataPath=/var/lib/victoria-metrics \
+      -retentionPeriod=90d \
+      -selfScrapeInterval=10s
+    SyslogIdentifier=victoriametrics
+    Restart=always
+
+    PrivateTmp=yes
+    ProtectHome=yes
+    NoNewPrivileges=yes
+    ProtectSystem=full
+
+    [Install]
+    WantedBy=multi-user.target
+    END'
+    sudo systemctl daemon-reload && sudo systemctl enable --now victoriametrics.service
+    ```
+
+    </CodeGroup>
+
+    Download the correct binary for your OS and architecture from the [GitHub releases page](https://github.com/VictoriaMetrics/VictoriaMetrics/releases/latest). Replace `<victoriametrics-archive>` with the path to the downloaded archive.
+
+    After starting, VictoriaMetrics listens on port `8428` for HTTP connections.
+  </Step>
+
+  <Step title="Send metrics">
+    VictoriaMetrics supports both push and pull collection models. The most common push method is Prometheus remote write.
+
+    <Tabs>
+      <Tab title="Prometheus remote write">
+        Add a `remote_write` block to your `prometheus.yml` to forward all scraped metrics to VictoriaMetrics:
+
+        ```yaml
+        remote_write:
+          - url: http://localhost:8428/api/v1/write
+        ```
+
+        VictoriaMetrics accepts the Prometheus remote write format and stores the data with full label fidelity.
+      </Tab>
+      <Tab title="HTTP API (push)">
+        You can push metrics directly using the JSON import API:
+
+        ```bash
+        curl -d '{"metric":{"__name__":"foo","job":"node_exporter"},"values":[0,1,2],"timestamps":[1549891472010,1549891487724,1549891503438]}' \
+          -X POST 'http://localhost:8428/api/v1/import'
+        ```
+
+        VictoriaMetrics also accepts InfluxDB line protocol, OpenTelemetry, DataDog, and several other formats. See [protocol support](/introduction#protocol-support) for the full list.
+      </Tab>
+      <Tab title="Pull (scraping)">
+        VictoriaMetrics can scrape Prometheus-compatible targets directly. Point it at your existing `prometheus.yml`:
+
+        ```bash
+        victoria-metrics-prod \
+          -promscrape.config=/path/to/prometheus.yml \
+          -storageDataPath=/var/lib/victoria-metrics
+        ```
+
+        VictoriaMetrics uses the same scrape configuration format as Prometheus and supports the same service discovery mechanisms.
+      </Tab>
+    </Tabs>
+  </Step>
+
+  <Step title="Query metrics in vmui">
+    VictoriaMetrics ships with **vmui**, a built-in graphical interface for querying and visualising metrics.
+
+    Open [http://localhost:8428/vmui](http://localhost:8428/vmui) in your browser.
+
+    Try the following MetricsQL queries to explore the self-scraped metrics:
+
+    ```promql
+    process_cpu_cores_available
+    ```
+
+    ```promql
+    rate(vm_http_requests_total[5m])
+    ```
+
+    ```promql
+    sum(process_resident_memory_bytes) by (job)
+    ```
+
+    <Note>
+      vmui provides metric name autocomplete, time-range selection, and multi-query overlays. Visit [http://localhost:8428/vmui/#/metrics](http://localhost:8428/vmui/#/metrics) to browse all available metric names. All other HTTP endpoints are listed at [http://localhost:8428](http://localhost:8428).
+    </Note>
+  </Step>
+
+  <Step title="Verify with a range query">
+    Confirm data is being stored by running a range query against the HTTP API:
+
+    ```bash
+    curl "http://localhost:8428/api/v1/query_range?query=process_cpu_cores_available&step=30s&start=now-5m&end=now"
+    ```
+
+    A successful response contains a `"resultType": "matrix"` payload with timestamped values for each matching time series.
+  </Step>
+</Steps>
+
+## What's next
 
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Single-node deployment" icon="server" href="/deployment/single-node">
+    Configure retention, storage paths, scraping, and all single-node options
+  </Card>
+  <Card title="Cluster deployment" icon="network-wired" href="/deployment/cluster">
+    Scale horizontally with vminsert, vmstorage, and vmselect
+  </Card>
+  <Card title="Key concepts" icon="lightbulb" href="/key-concepts">
+    Understand metrics, labels, time series, and query semantics
+  </Card>
+  <Card title="MetricsQL reference" icon="code" href="/reference/metricsql">
+    Explore the full MetricsQL query language
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

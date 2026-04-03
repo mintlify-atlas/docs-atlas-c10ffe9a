@@ -1,0 +1,334 @@
+---
+title: "Kubernetes deployment"
+description: "Deploy VictoriaMetrics on Kubernetes using Helm or the VM Operator"
+---
+
+VictoriaMetrics can be deployed on Kubernetes using official Helm charts or the VictoriaMetrics Operator. Both approaches are production-ready.
+
+<CardGroup cols={2}>
+  <Card title="Helm charts" icon="helm" href="https://github.com/VictoriaMetrics/helm-charts">
+    Deploy single-node or cluster using official Helm charts. The recommended approach for most teams.
+  </Card>
+  <Card title="VM Operator" icon="kubernetes" href="https://github.com/VictoriaMetrics/operator">
+    Manage VictoriaMetrics resources via Kubernetes CRDs. Best when you want declarative GitOps-style management.
+  </Card>
+</CardGroup>
+
+## Prerequisites
+
+- Kubernetes 1.34+
+- Helm 4.1+ installed and configured
+- `kubectl` 1.34+ configured for your cluster
+
+## Helm: single-node
+
+### Add the VictoriaMetrics Helm repository
+
+```shell
+helm repo add vm https://victoriametrics.github.io/helm-charts/
+helm repo update
+```
+
+Verify the repository is available:
+
+```shell
+helm search repo vm/
+```
+
+You should see output similar to:
+
+```text
+NAME                                    CHART VERSION   APP VERSION     DESCRIPTION
+vm/victoria-metrics-single              0.29.0          v1.134.0        VictoriaMetrics Single version - high-performan...
+vm/victoria-metrics-agent               0.30.0          v1.134.0        VictoriaMetrics Agent - collects metrics from v...
+vm/victoria-metrics-alert               0.30.0          v1.134.0        VictoriaMetrics Alert - executes a list of give...
+```
+
+### Install VictoriaMetrics single-node
+
+Download the example values file:
+
+```shell
+wget https://docs.victoriametrics.com/guides/examples/guide-vmsingle-values.yaml
+```
+
+Install the chart:
+
+```shell
+helm install vmsingle vm/victoria-metrics-single -f guide-vmsingle-values.yaml
+```
+
+The values file enables Kubernetes metric autodiscovery with `scrape: enabled: true` and includes relabeling rules that normalize Kubernetes metric labels for Grafana dashboards.
+
+Verify the pod is running:
+
+```shell
+kubectl get pods
+```
+
+Expected output:
+
+```text
+NAME                                        READY   STATUS    RESTARTS   AGE
+vmsingle-victoria-metrics-single-server-0   1/1     Running   0          68s
+```
+
+**Cluster-internal endpoints after installation:**
+
+| Endpoint | URL |
+|----------|-----|
+| Prometheus remote write | `http://vmsingle-victoria-metrics-single-server.default.svc.cluster.local.:8428/api/v1/write` |
+| Grafana datasource | `http://vmsingle-victoria-metrics-single-server.default.svc.cluster.local.:8428` |
+| VMUI (port-forward) | `http://localhost:8428/vmui` |
+
+### Connect Grafana to single-node
+
+Add the Grafana Helm repository:
+
+```shell
+helm repo add grafana-community https://grafana-community.github.io/helm-charts
+helm repo update
+```
+
+Create a Grafana values file with the VictoriaMetrics datasource:
+
+```yaml
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      - name: victoriametrics
+        type: prometheus
+        orgId: 1
+        url: http://vmsingle-victoria-metrics-single-server.default.svc.cluster.local.:8428
+        access: proxy
+        isDefault: true
+        updateIntervalSeconds: 10
+        editable: true
+
+dashboardProviders:
+  dashboardproviders.yaml:
+    apiVersion: 1
+    providers:
+    - name: 'default'
+      orgId: 1
+      folder: ''
+      type: file
+      disableDeletion: true
+      editable: true
+      options:
+        path: /var/lib/grafana/dashboards/default
+
+dashboards:
+  default:
+    victoriametrics:
+      gnetId: 10229
+      datasource: victoriametrics
+    kubernetes:
+      gnetId: 14205
+      datasource: victoriametrics
+```
+
+Install Grafana:
+
+```shell
+helm install my-grafana grafana-community/grafana -f grafana-single-values.yml
+```
+
+Port-forward Grafana to access it locally:
+
+```shell
+export POD_NAME=$(kubectl get pods --namespace default -l "app.kubernetes.io/name=grafana,app.kubernetes.io/instance=my-grafana" -o jsonpath="{.items[0].metadata.name}")
+kubectl --namespace default port-forward $POD_NAME 3000
+```
+
+Get the admin password:
+
+```shell
+kubectl get secret --namespace default my-grafana -o jsonpath="{.data.admin-password}" | base64 --decode ; echo
+```
+
+---
+
+## Helm: cluster
+
+### Install VictoriaMetrics cluster
+
+Create a values file that enables Prometheus scraping annotations on all cluster pods:
+
+```yaml
+vmselect:
+  podAnnotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "8481"
+
+vminsert:
+  podAnnotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "8480"
+
+vmstorage:
+  podAnnotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "8482"
+```
+
+Save this as `victoria-metrics-cluster-values.yml` and install the chart:
+
+```shell
+helm install vmcluster vm/victoria-metrics-cluster -f victoria-metrics-cluster-values.yml
+```
+
+Verify the cluster pods are running:
+
+```shell
+kubectl get pods
+```
+
+Expected output:
+
+```text
+NAME                                                           READY   STATUS    RESTARTS   AGE
+vmcluster-victoria-metrics-cluster-vminsert-689cbc8f55-95szg   1/1     Running   0          16m
+vmcluster-victoria-metrics-cluster-vminsert-689cbc8f55-f852l   1/1     Running   0          16m
+vmcluster-victoria-metrics-cluster-vmselect-977d74cdf-bbgp5    1/1     Running   0          16m
+vmcluster-victoria-metrics-cluster-vmselect-977d74cdf-vzp6z    1/1     Running   0          16m
+vmcluster-victoria-metrics-cluster-vmstorage-0                 1/1     Running   0          16m
+vmcluster-victoria-metrics-cluster-vmstorage-1                 1/1     Running   0          16m
+```
+
+**Cluster-internal endpoints:**
+
+| Endpoint | URL |
+|----------|-----|
+| Write (Prometheus remote write) | `http://vmcluster-victoria-metrics-cluster-vminsert.default.svc.cluster.local.:8480/insert/0/prometheus/` |
+| Read (Grafana datasource) | `http://vmcluster-victoria-metrics-cluster-vmselect.default.svc.cluster.local.:8481/select/0/prometheus/` |
+
+### Install vmagent for Kubernetes scraping
+
+```shell
+helm install vmagent vm/victoria-metrics-agent \
+  -f https://docs.victoriametrics.com/guides/examples/guide-vmcluster-vmagent-values.yaml
+```
+
+The values file configures vmagent to send scraped metrics to the vminsert endpoint and includes label-rewriting rules for Kubernetes metrics:
+
+```yaml
+remoteWrite:
+  - url: http://vmcluster-victoria-metrics-cluster-vminsert.default.svc.cluster.local:8480/insert/0/prometheus/
+```
+
+### Connect Grafana to cluster
+
+Create a Grafana values file pointing to the vmselect read endpoint:
+
+```yaml
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      - name: victoriametrics
+        type: prometheus
+        orgId: 1
+        url: http://vmcluster-victoria-metrics-cluster-vmselect.default.svc.cluster.local:8481/select/0/prometheus/
+        access: proxy
+        isDefault: true
+        updateIntervalSeconds: 10
+        editable: true
+
+dashboards:
+  default:
+    victoriametrics:
+      gnetId: 11176
+      datasource: victoriametrics
+    vmagent:
+      gnetId: 12683
+      datasource: victoriametrics
+    kubernetes:
+      gnetId: 14205
+      datasource: victoriametrics
+```
+
+Install Grafana:
+
+```shell
+helm install my-grafana grafana-community/grafana -f grafana-cluster-values.yml
+```
+
+---
+
+## VM Operator
+
+The [VictoriaMetrics Operator](https://github.com/VictoriaMetrics/operator) manages VictoriaMetrics components as Kubernetes custom resources. It supports `VMSingle`, `VMCluster`, `VMAgent`, `VMAlert`, and other CRDs.
+
+### Install the operator via Helm
+
+```shell
+helm repo add vm https://victoriametrics.github.io/helm-charts/
+helm repo update
+helm install vmoperator vm/victoria-metrics-operator
+```
+
+### Deploy a single-node instance with VMSingle
+
+```yaml
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMSingle
+metadata:
+  name: vmsingle-example
+  namespace: default
+spec:
+  retentionPeriod: "3"
+  storage:
+    accessModes:
+      - ReadWriteOnce
+    resources:
+      requests:
+        storage: 20Gi
+```
+
+Apply the resource:
+
+```shell
+kubectl apply -f vmsingle.yaml
+```
+
+### Deploy a cluster with VMCluster
+
+```yaml
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMCluster
+metadata:
+  name: vmcluster-example
+  namespace: default
+spec:
+  retentionPeriod: "3"
+  vmstorage:
+    replicaCount: 2
+    storage:
+      volumeClaimTemplate:
+        spec:
+          resources:
+            requests:
+              storage: 50Gi
+  vminsert:
+    replicaCount: 2
+  vmselect:
+    replicaCount: 2
+```
+
+Apply the resource:
+
+```shell
+kubectl apply -f vmcluster.yaml
+```
+
+<Tip>
+  The VM Operator handles rolling upgrades, scaling, and configuration changes automatically. It is the recommended approach for teams using GitOps workflows.
+</Tip>
+
+## Further reading
+
+- [Helm charts source](https://github.com/VictoriaMetrics/helm-charts)
+- [VictoriaMetrics Operator](https://github.com/VictoriaMetrics/operator)
+- [Ansible playbooks for cluster](https://github.com/VictoriaMetrics/ansible-playbooks)

@@ -1,0 +1,125 @@
+---
+title: DataDog integration
+description: Configure DataDog Agent to send metrics to VictoriaMetrics using the DataDog API, DogStatsD, or dual shipping.
+---
+
+VictoriaMetrics accepts metrics from the [DataDog Agent](https://docs.datadoghq.com/agent/), [DogStatsD](https://docs.datadoghq.com/developers/dogstatsd/), and the [DataDog Lambda Extension](https://docs.datadoghq.com/serverless/libraries_integrations/extension/) via the DataDog "submit metrics" API.
+
+Supported endpoints:
+- `/datadog/api/v2/series` — standard metrics submission
+- `/datadog/api/beta/sketches` — distribution metrics (sketches)
+
+<Note>
+For logs ingestion, see [DataDog integration with VictoriaLogs](https://docs.victoriametrics.com/victorialogs/data-ingestion/datadog-agent/). VictoriaMetrics (single-node and cluster) does not support log ingestion.
+</Note>
+
+## Sending metrics to VictoriaMetrics only
+
+The DataDog Agent can be redirected to VictoriaMetrics via the `DD_DD_URL` environment variable or via the agent config file.
+
+<Tabs>
+  <Tab title="Environment variable">
+    ```bash
+    DD_DD_URL=http://<victoriametrics-addr>:8428/datadog
+    ```
+  </Tab>
+  <Tab title="datadog.yaml">
+    ```yaml
+    dd_url: http://<victoriametrics-addr>:8428/datadog
+    ```
+  </Tab>
+</Tabs>
+
+Replace `<victoriametrics-addr>` with the VictoriaMetrics hostname or IP address.
+
+For the cluster version, use the vminsert address:
+
+```text
+http://<vminsert-addr>:8480/insert/<tenant>/datadog
+```
+
+Replace `<vminsert-addr>` with the vminsert hostname and `<tenant>` based on your [multitenancy settings](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/#multitenancy).
+
+## Dual shipping: DataDog and VictoriaMetrics simultaneously
+
+The DataDog Agent supports [Dual Shipping](https://docs.datadoghq.com/agent/guide/dual-shipping/) to send metrics to both DataDog and VictoriaMetrics at the same time.
+
+<Tabs>
+  <Tab title="Environment variable">
+    ```bash
+    DD_ADDITIONAL_ENDPOINTS='{\"http://<victoriametrics-addr>:8428/datadog\": [\"apikey\"]}'
+    ```
+  </Tab>
+  <Tab title="datadog.yaml">
+    ```yaml
+    additional_endpoints:
+      "http://<victoriametrics-addr>:8428/datadog":
+        - apikey
+    ```
+  </Tab>
+</Tabs>
+
+## Serverless DataDog plugin
+
+For serverless deployments using the DataDog Serverless Framework plugin, configure it in `serverless.yaml`:
+
+```yaml
+custom:
+  datadog:
+    enableDDLogs: false      # VictoriaMetrics does not support log ingestion
+    apiKey: fakekey          # Any non-empty value; the plugin requires this field
+provider:
+  environment:
+    DD_DD_URL: http://<victoriametrics-addr>:8428/datadog
+```
+
+## Adding extra labels
+
+Append `extra_label=name=value` query arguments to the endpoint URL to attach additional labels to all ingested metrics:
+
+```text
+/datadog/api/v2/series?extra_label=env=production&extra_label=region=us-east-1
+```
+
+## Metric name sanitization
+
+VictoriaMetrics automatically sanitizes metric names ingested via the DataDog protocol according to [DataDog metric naming recommendations](https://docs.datadoghq.com/metrics/custom_metrics/#naming-custom-metrics).
+
+To disable sanitization and store metric names as-is:
+
+```bash
+/path/to/victoria-metrics-prod -datadog.sanitizeMetricName=false
+```
+
+## Tags from DataDog agent
+
+<Warning>
+The DataDog Agent sends [configured tags](https://docs.datadoghq.com/getting_started/tagging/) to the `/datadog/intake` endpoint, which is not currently supported by VictoriaMetrics. As a result, agent-level tags are not automatically attached to ingested metrics.
+</Warning>
+
+The recommended workaround is to run a [vmagent](https://docs.victoriametrics.com/victoriametrics/vmagent/) sidecar alongside each DataDog Agent:
+
+<Steps>
+  <Step title="Configure DataDog Agent to send to vmagent">
+    Set `DD_DD_URL` to point at the local vmagent:
+    ```bash
+    DD_DD_URL=http://localhost:8429/datadog
+    ```
+  </Step>
+  <Step title="Configure vmagent to add labels and forward">
+    Run vmagent with the desired labels and the VictoriaMetrics remote write URL:
+    ```bash
+    /path/to/vmagent \
+      -remoteWrite.url=http://<victoriametrics-addr>:8428/api/v1/write \
+      -remoteWrite.label=datacenter=dc-123
+    ```
+  </Step>
+</Steps>
+
+## Viewing available flags
+
+List all DataDog-related configuration flags supported by VictoriaMetrics:
+
+```bash
+/path/to/victoria-metrics-prod --help | grep datadog
+```

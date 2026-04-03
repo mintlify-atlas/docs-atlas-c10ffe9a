@@ -1,0 +1,156 @@
+---
+title: "vmgateway"
+description: "Enterprise proxy for VictoriaMetrics with rate limiting and JWT-based access control."
+---
+
+`vmgateway` is a proxy for the VictoriaMetrics Time Series Database (TSDB). It sits in front of VictoriaMetrics and enforces per-tenant rate limits and JWT-based access control.
+
+<Note>
+  `vmgateway` is part of the [VictoriaMetrics Enterprise](https://docs.victoriametrics.com/victoriametrics/enterprise/) package. Enterprise binaries can be downloaded and evaluated for free from the [releases page](https://github.com/VictoriaMetrics/VictoriaMetrics/releases/latest). See how to request a free [trial license](https://victoriametrics.com/products/enterprise/trial/).
+</Note>
+
+<CardGroup cols={2}>
+  <Card title="Rate limiting" icon="gauge">
+    Enforces per-tenant limits on queries, active series, new series, and inserted rows — per minute and per hour.
+  </Card>
+  <Card title="JWT access control" icon="key">
+    Controls read, write, and admin access using JWT tokens with `vm_access` claims.
+  </Card>
+  <Card title="Tenant routing" icon="sitemap">
+    Routes requests to the correct tenant in cluster mode based on the JWT `tenant_id` claim.
+  </Card>
+  <Card title="Label filtering" icon="tag">
+    Enforces per-request label filters and extra label selectors defined in the JWT token.
+  </Card>
+</CardGroup>
+
+<Warning>
+  The access control feature in `vmgateway` has been deprecated in favor of [vmauth JWT Token auth proxy](https://docs.victoriametrics.com/victoriametrics/vmauth/#jwt-token-auth-proxy). Consider migrating to `vmauth` for new deployments. See the [migration guide](https://docs.victoriametrics.com/victoriametrics/vmgateway/#access-control-migration-to-vmauth).
+</Warning>
+
+## Quick start
+
+<Steps>
+  <Step title="Start VictoriaMetrics">
+    ```sh
+    ./bin/victoria-metrics --selfScrapeInterval=10s
+    ```
+  </Step>
+
+  <Step title="Start vmgateway (single-node)">
+    ```sh
+    ./bin/vmgateway \
+      -licenseFile=/path/to/vm-license \
+      -enable.auth \
+      -read.url=http://localhost:8428 \
+      -write.url=http://localhost:8428
+    ```
+
+    `vmgateway` listens on port `8431` by default.
+  </Step>
+
+  <Step title="Query via vmgateway with a JWT token">
+    ```sh
+    curl 'http://localhost:8431/api/v1/series/count' \
+      -H 'Authorization: Bearer <your-jwt-token>'
+    ```
+
+    Requests without a valid token are rejected with an HTTP 401 response.
+  </Step>
+</Steps>
+
+## JWT token format
+
+JWT tokens must contain a `vm_access` claim:
+
+```json
+{
+  "exp": 1617304574,
+  "vm_access": {
+    "tenant_id": {
+      "account_id": 1,
+      "project_id": 5
+    },
+    "extra_labels": {
+      "team": "dev",
+      "project": "mobile"
+    },
+    "extra_filters": ["{env=~\"prod|dev\",team!=\"test\"}"],
+    "mode": 1
+  }
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `exp` | Required. Expiration time as a Unix timestamp. |
+| `vm_access` | Required. Access claim dict. Minimum: `{"vm_access": {"tenant_id": {}}}` |
+| `tenant_id` | Optional. Routes requests to the corresponding tenant in cluster mode. |
+| `extra_labels` | Optional. Label filters added to all ingested or selected metrics. |
+| `extra_filters` | Optional. Series selectors added to select queries. |
+| `mode` | Optional. `0` = full (default), `1` = read-only, `2` = write-only. |
+
+## Rate limiting
+
+Rate limiting is supported for the [VictoriaMetrics cluster](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/) version only.
+
+### Rate limit config
+
+Create a `limit.yaml` file:
+
+```yaml
+limits:
+  - type: queries
+    value: 1000
+    resolution: minute
+  - type: queries
+    value: 10000
+    resolution: hour
+  - type: rows_inserted
+    value: 100000
+  - type: new_series
+    value: 1000
+  - type: active_series
+    value: 100000
+  # Per-tenant limit (account_id=1)
+  - type: queries
+    value: 10
+    resolution: minute
+    project_id: 5
+    account_id: 1
+```
+
+Supported limit types: `queries`, `active_series`, `new_series`, `rows_inserted`.  
+Supported time windows: `minute`, `hour`.
+
+### Start vmgateway with rate limiting (cluster mode)
+
+```sh
+./bin/vmgateway \
+  -licenseFile=/path/to/vm-license \
+  -enable.rateLimit \
+  -ratelimit.config=limit.yaml \
+  -datasource.url=http://localhost:8428 \
+  -enable.auth \
+  -clusterMode \
+  -write.url=http://localhost:8480 \
+  -read.url=http://localhost:8481
+```
+
+<Note>
+  `vmgateway` uses `-datasource.url` as the source of cluster utilization metrics for rate limit decisions. The datasource must scrape metrics from all `vmcluster` components.
+</Note>
+
+## Key flags
+
+| Flag | Description |
+|------|-------------|
+| `-licenseFile` | Path to the VictoriaMetrics Enterprise license file |
+| `-enable.auth` | Enable JWT-based access control |
+| `-enable.rateLimit` | Enable per-tenant rate limiting (cluster mode only) |
+| `-ratelimit.config` | Path to rate limit configuration file |
+| `-datasource.url` | VictoriaMetrics instance used for rate limit metric queries |
+| `-read.url` | Backend URL for read requests |
+| `-write.url` | Backend URL for write requests |
+| `-clusterMode` | Enable cluster mode (routes by `tenant_id` from JWT) |
+| `-httpListenAddr` | TCP address to listen on (default `:8431`) |

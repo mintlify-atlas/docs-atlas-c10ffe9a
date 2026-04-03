@@ -1,0 +1,171 @@
+---
+title: InfluxDB integration
+description: Send InfluxDB line protocol data to VictoriaMetrics, configure Telegraf, and migrate from InfluxDB.
+---
+
+VictoriaMetrics supports the InfluxDB line protocol for data ingestion. You can send data via HTTP using either the v1 or v2 API endpoints — no changes to your existing InfluxDB-compatible agents or tooling are required.
+
+Additional resources:
+- [How to migrate from InfluxDB to VictoriaMetrics](https://docs.victoriametrics.com/guides/migrate-from-influx/)
+- [Data model differences](https://docs.victoriametrics.com/guides/migrate-from-influx/#data-model-differences)
+
+## InfluxDB v1 API
+
+### Writing data with curl
+
+Send a single line of InfluxDB line protocol data using the `/write` endpoint:
+
+```bash
+curl -d 'measurement,tag1=value1,tag2=value2 field1=123,field2=1.23' \
+  -X POST 'http://<victoriametrics-addr>:8428/write'
+```
+
+Multiple lines separated by `\n` can be sent in a single request.
+
+### Configuring Telegraf
+
+Use `http://<victoriametrics-addr>:8428` in place of your InfluxDB URL in Telegraf's output plugin config:
+
+```toml
+[[outputs.influxdb]]
+  urls = ["http://<victoriametrics-addr>:8428"]
+```
+
+If you use Telegraf's `http` output plugin instead:
+
+```toml
+[[outputs.http]]
+  url = "http://<victoriametrics-addr>:8428/influx/write"
+  data_format = "influx"
+  non_retryable_statuscodes = [400]
+```
+
+For the cluster version, point Telegraf to the vminsert address:
+
+```toml
+[[outputs.influxdb]]
+  urls = ["http://<vminsert-addr>:8480/insert/<tenant>/influx"]
+```
+
+Replace `<vminsert-addr>` with the vminsert hostname and `<tenant>` based on your [multitenancy settings](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/#multitenancy).
+
+<Note>
+Some Telegraf plugins (such as `fluentd`, `Juniper/open-nti`, and `Juniper/jtimon`) send a `SHOW DATABASES` query to `/query` and expect a specific database name in the response. Pass a comma-separated list of expected database names via the `-influx.databaseNames` command-line flag.
+</Note>
+
+## InfluxDB v2 API
+
+VictoriaMetrics exposes InfluxDB v2 HTTP API endpoints at `/influx/api/v2/write` and `/api/v2/write`.
+
+### Writing a single line
+
+```bash
+curl --data-binary 'measurement1,tag1=value1,tag2=value2 field1=123,field2=1.23' \
+  -X POST 'http://<victoriametrics-addr>:8428/api/v2/write'
+```
+
+### Writing multiple lines from a file
+
+Prepare a file (e.g. `influx.data`) with multiple lines of data:
+
+```text
+measurement2,tag1=value1,tag2=value2 field1=456,field2=4.56
+measurement3,tag1=value1,tag2=value2 field1=789,field2=7.89
+```
+
+Then import the file:
+
+```bash
+curl -X POST 'http://<victoriametrics-addr>:8428/api/v2/write' \
+  --data-binary @influx.data
+```
+
+### Verifying ingested data
+
+Query the exported data using the `/api/v1/export` endpoint:
+
+```bash
+curl -G 'http://<victoriametrics-addr>:8428/api/v1/export' \
+  -d 'match={__name__=~"measurement_.*"}'
+```
+
+Expected response:
+
+```json
+{"metric":{"__name__":"measurement1_field1","tag1":"value1","tag2":"value2"},"values":[123],"timestamps":[1766983684142]}
+{"metric":{"__name__":"measurement1_field2","tag1":"value1","tag2":"value2"},"values":[1.23],"timestamps":[1766983684142]}
+```
+
+## Data transformations
+
+VictoriaMetrics applies the following transformations when ingesting InfluxDB line protocol data:
+
+- The `db` query argument is mapped to a `db` label, unless a `db` tag already exists in the line.
+- Field names become time series names prefixed with `{measurement}_` (the separator can be changed with `-influxMeasurementFieldSeparator`).
+- Field values become time series values. Non-numeric field values are converted to `0`.
+- Tags are mapped to Prometheus labels as-is.
+
+For example, this InfluxDB line:
+
+```text
+foo,tag1=value1,tag2=value2 field1=12,field2=40
+```
+
+Is stored as these Prometheus-compatible data points:
+
+```text
+foo_field1{tag1="value1", tag2="value2"} 12
+foo_field2{tag1="value1", tag2="value2"} 40
+```
+
+<Tip>
+Pass `-usePromCompatibleNaming` to normalize all metric names and label names to valid Prometheus identifiers by replacing unsupported characters with `_`. For example, `foo.bar-baz/1` becomes `foo_bar_baz_1`.
+</Tip>
+
+## Adding extra labels
+
+Append `extra_label=name=value` query args to any write endpoint to attach additional labels to all ingested metrics:
+
+```bash
+curl -d 'measurement,tag1=value1 field1=1' \
+  -X POST 'http://<victoriametrics-addr>:8428/write?extra_label=env=production'
+```
+
+## Timestamps
+
+InfluxDB line protocol expects timestamps in nanoseconds by default, but VictoriaMetrics stores them with millisecond precision. VictoriaMetrics automatically converts timestamps in seconds, microseconds, or nanoseconds to milliseconds on ingestion.
+
+## Tuning
+
+<AccordionGroup>
+  <Accordion title="Request size limit">
+    The maximum request size for InfluxDB HTTP endpoints defaults to 64 MB. Adjust with `-influx.maxRequestSize`.
+  </Accordion>
+  <Accordion title="Stream mode">
+    Enable stream processing for better ingestion speed and lower memory usage:
+    - Add the `Stream-Mode: 1` HTTP header to individual requests, or
+    - Set `-influx.forceStreamMode` to enable it globally.
+
+    In stream mode, data is processed one line at a time. Invalid lines are skipped and logged; valid lines are ingested immediately even if the client disconnects mid-request.
+  </Accordion>
+  <Accordion title="TCP/UDP ingestion">
+    Enable InfluxDB line protocol over TCP or UDP with `-influxListenAddr`. Send plain InfluxDB lines to the configured address. TCP and UDP receivers always use streaming mode.
+  </Accordion>
+</AccordionGroup>
+
+## Migration from InfluxDB
+
+<Steps>
+  <Step title="Point agents at VictoriaMetrics">
+    Update your Telegraf or other InfluxDB-compatible agent to use the VictoriaMetrics URL. No other changes are needed — the InfluxDB line protocol is fully supported.
+  </Step>
+  <Step title="Verify data ingestion">
+    Use the `/api/v1/export` endpoint to confirm that metrics are being stored and that the name mapping looks correct.
+  </Step>
+  <Step title="Migrate historical data">
+    Use [vmctl](https://docs.victoriametrics.com/victoriametrics/vmctl/) to import historical data from InfluxDB into VictoriaMetrics.
+  </Step>
+  <Step title="Query with PromQL">
+    VictoriaMetrics exposes a Prometheus-compatible query API. Use PromQL or MetricsQL to query your migrated InfluxDB metrics by their converted names (e.g., `measurement_fieldname`).
+  </Step>
+</Steps>

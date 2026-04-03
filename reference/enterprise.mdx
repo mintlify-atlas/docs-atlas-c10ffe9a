@@ -1,0 +1,171 @@
+---
+title: Enterprise
+description: VictoriaMetrics Enterprise adds advanced features for production workloads including downsampling, multiple retentions, anomaly detection, and more.
+---
+
+VictoriaMetrics is available in two editions: **Community** (open source, Apache 2.0) and **Enterprise** (commercial license with additional features).
+
+<CardGroup cols={2}>
+  <Card title="Community Edition" icon="code-branch">
+    Open source under Apache 2.0. Includes all core features: single-node and cluster deployments, MetricsQL, all ingestion protocols, vmagent, vmalert, vmauth, vmbackup, vmctl.
+  </Card>
+  <Card title="Enterprise Edition" icon="building">
+    Adds advanced features for large-scale production workloads. Available with a commercial license or for free evaluation. Binaries have an `enterprise` suffix.
+  </Card>
+</CardGroup>
+
+## Getting Enterprise
+
+<Steps>
+  <Step title="Request a free trial license">
+    Go to [victoriametrics.com/products/enterprise/trial](https://victoriametrics.com/products/enterprise/trial/) to request a free trial license key.
+  </Step>
+  <Step title="Download Enterprise binaries">
+    Download Enterprise binaries from the [GitHub releases page](https://github.com/VictoriaMetrics/VictoriaMetrics/releases/latest). Enterprise builds have `-enterprise` in their filename (e.g. `victoria-metrics-linux-amd64-v1.x.x-enterprise.tar.gz`). Docker images are also available on [Docker Hub](https://hub.docker.com/u/victoriametrics) with the `enterprise` tag suffix.
+  </Step>
+  <Step title="Pass the license key">
+    Provide your license key via the `-license` flag or a file via `-licenseFile`:
+    ```bash
+    ./victoria-metrics-enterprise -license="<your-license-key>"
+    # or
+    ./victoria-metrics-enterprise -licenseFile=/etc/vm/license.txt
+    ```
+  </Step>
+</Steps>
+
+<Note>
+  Enterprise binaries can be evaluated for free in non-production environments using a trial license. Contact [info@victoriametrics.com](mailto:info@victoriametrics.com) for production licensing.
+</Note>
+
+## Enterprise features
+
+### Downsampling
+
+Reduces storage costs and improves query performance over historical data by storing lower-resolution data for older time ranges.
+
+```bash
+# Keep full resolution for 7 days, then downsample to 1-minute resolution
+./victoria-metrics-enterprise \
+  -downsampling.period=7d:1m \
+  -license="<license>"
+```
+
+Multiple downsampling levels can be configured:
+```bash
+-downsampling.period=7d:1m,30d:5m,180d:1h
+```
+
+---
+
+### Multiple retentions
+
+Store different datasets with different retention periods, reducing costs for metrics that don't need long-term storage.
+
+```bash
+# Default 1-year retention, but only 7 days for "testing" labeled metrics
+./victoria-metrics-enterprise \
+  -retentionPeriod=1y \
+  -retentionFilter='7d:{env="testing"}' \
+  -license="<license>"
+```
+
+---
+
+### Anomaly detection
+
+[VictoriaMetrics Anomaly Detection](https://docs.victoriametrics.com/anomaly-detection/) automates alerting by learning normal metric patterns and flagging deviations, reducing alert fatigue from threshold-based rules.
+
+---
+
+### Backup automation (vmbackupmanager)
+
+`vmbackupmanager` automates regular backups with configurable hourly, daily, weekly, and monthly retention policies.
+
+```bash
+./vmbackupmanager \
+  -eula \
+  -storageDataPath=/var/lib/victoria-metrics \
+  -credsFilePath=/etc/vm/gcs-credentials.json \
+  -dst=gs://my-bucket/vm-backups \
+  -keepLastHourly=24 \
+  -keepLastDaily=7 \
+  -keepLastWeekly=4 \
+  -keepLastMonthly=12 \
+  -license="<license>"
+```
+
+---
+
+### Advanced auth and rate limiting (vmgateway)
+
+[vmgateway](/components/vmgateway) provides per-tenant JWT-based access control and rate limiting for both reads and writes.
+
+---
+
+### Automatic vmstorage discovery
+
+In cluster mode, `vminsert` and `vmselect` can automatically discover and update `vmstorage` nodes without restarts, using DNS-based service discovery.
+
+```bash
+./vminsert \
+  -storageNode=srv+vmstorage.example.com \
+  -license="<license>"
+```
+
+---
+
+### Per-tenant statistics
+
+Track ingestion and query usage per tenant in cluster deployments.
+
+---
+
+### Kafka and Google PubSub integration
+
+Read and write metrics directly from/to Kafka topics or Google Cloud Pub/Sub.
+
+---
+
+### mTLS support
+
+Mutual TLS for all component-to-component communications, providing strong encryption and authentication within the cluster.
+
+---
+
+### FIPS 140-3 compatible builds
+
+Enterprise builds are available with FIPS 140-3 compliant cryptography for regulated environments.
+
+---
+
+### Long-term support (LTS) releases
+
+Enterprise customers receive access to LTS release lines with backported bug fixes and security patches — without requiring upgrades to the latest version.
+
+See [LTS releases documentation](https://docs.victoriametrics.com/victoriametrics/lts-releases/) for details.
+
+## Supported use cases
+
+| Use case | Community | Enterprise |
+|----------|-----------|------------|
+| Single-node deployment | ✓ | ✓ |
+| Cluster deployment | ✓ | ✓ |
+| MetricsQL / PromQL queries | ✓ | ✓ |
+| All ingestion protocols | ✓ | ✓ |
+| vmagent, vmalert, vmauth, vmctl | ✓ | ✓ |
+| Downsampling | — | ✓ |
+| Multiple retentions | — | ✓ |
+| Anomaly detection | — | ✓ |
+| Backup automation (vmbackupmanager) | — | ✓ |
+| vmgateway (rate limiting + access control) | — | ✓ |
+| Kafka / PubSub integration | — | ✓ |
+| mTLS for cluster components | — | ✓ |
+| FIPS 140-3 builds | — | ✓ |
+| LTS release lines | — | ✓ |
+| Priority support | — | ✓ |
+
+## Contact
+
+- Request a [free trial license](https://victoriametrics.com/products/enterprise/trial/)
+- Contact [info@victoriametrics.com](mailto:info@victoriametrics.com) for enterprise contracts
+- Learn more at [victoriametrics.com/products/enterprise](https://victoriametrics.com/products/enterprise/)

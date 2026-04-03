@@ -1,0 +1,142 @@
+---
+title: OpenTelemetry integration
+description: Send OTLP metrics to VictoriaMetrics directly or via the OpenTelemetry Collector.
+---
+
+VictoriaMetrics supports data ingestion via the [OpenTelemetry Protocol (OTLP) for metrics](https://github.com/open-telemetry/opentelemetry-specification/blob/97c826b70e2f89cfdf655d5150791f3f0c2bae19/specification/metrics/data-model.md) at the `/opentelemetry/v1/metrics` endpoint. Requests must be `protobuf`-encoded. For gzip-compressed payloads, set the `Content-Encoding: gzip` HTTP header.
+
+## Sending OTLP metrics directly
+
+Point your OpenTelemetry SDK or instrumented application at:
+
+```text
+http://<victoriametrics-addr>:8428/opentelemetry/v1/metrics
+```
+
+For the cluster version, use the vminsert address:
+
+```text
+http://<vminsert-addr>:8480/insert/<tenant>/opentelemetry/v1/metrics
+```
+
+Replace `<vminsert-addr>` with the vminsert hostname and `<tenant>` based on your [multitenancy settings](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/#multitenancy).
+
+## OpenTelemetry Collector configuration
+
+The [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/) is the recommended way to receive, process, and forward telemetry data. Use the `otlphttp` exporter to send metrics to VictoriaMetrics.
+
+### Install and configure
+
+<Steps>
+  <Step title="Add the Helm repo">
+    ```bash
+    helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts
+    helm repo update
+    ```
+  </Step>
+  <Step title="Create the collector config">
+    Save the following as `otel-values.yaml`:
+
+    ```yaml
+    mode: deployment
+    image:
+      repository: "otel/opentelemetry-collector-contrib"
+    presets:
+      clusterMetrics:
+        enabled: true
+      logsCollection:
+        enabled: true
+    config:
+      processors:
+        deltatocumulative:
+          max_stale: 5m
+      receivers:
+        otlp:
+          protocols:
+            grpc:
+              endpoint: 0.0.0.0:4317
+            http:
+              endpoint: 0.0.0.0:4318
+      exporters:
+        otlphttp/victoriametrics:
+          compression: gzip
+          encoding: proto
+          metrics_endpoint: http://<victoriametrics-addr>:8428/opentelemetry/v1/metrics
+          tls:
+            insecure: true
+      service:
+        pipelines:
+          metrics:
+            receivers: [otlp]
+            processors: [deltatocumulative]
+            exporters: [otlphttp/victoriametrics]
+    ```
+
+    Replace `<victoriametrics-addr>` with your VictoriaMetrics hostname or IP address.
+  </Step>
+  <Step title="Deploy the collector">
+    ```bash
+    helm upgrade -i otel open-telemetry/opentelemetry-collector -f otel-values.yaml
+    ```
+  </Step>
+  <Step title="Verify the collector is running">
+    ```bash
+    kubectl get pods
+    # NAME                                            READY   STATUS    RESTARTS   AGE
+    # otel-opentelemetry-collector-7467bbb559-2pq2n   1/1     Running   0          23m
+    ```
+  </Step>
+</Steps>
+
+## Supported signal types
+
+VictoriaMetrics supports the following OpenTelemetry metric data types:
+
+- Gauges
+- Sums (counters)
+- Histograms (including exponential histograms)
+- Summaries
+
+<Note>
+Only the **metrics** signal type is supported by VictoriaMetrics. For logs, use [VictoriaLogs with OTLP](https://docs.victoriametrics.com/victorialogs/data-ingestion/opentelemetry/).
+</Note>
+
+## Exponential histograms
+
+OpenTelemetry [exponential histograms](https://opentelemetry.io/docs/specs/otel/metrics/data-model/#exponentialhistogram) are automatically converted to [VictoriaMetrics histogram format](https://valyala.medium.com/improving-histogram-usability-for-prometheus-and-grafana-bc7e5df0e350) with `vmrange` labels on ingestion.
+
+## Delta vs. cumulative temporality
+
+VictoriaMetrics works best with **cumulative temporality**. For metrics exported with delta temporality, use the [`deltatocumulative` processor](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/processor/deltatocumulativeprocessor) in the OpenTelemetry Collector before forwarding to VictoriaMetrics (as shown in the config above).
+
+<Warning>
+Do not apply [deduplication](https://docs.victoriametrics.com/victoriametrics/single-server-victoriametrics/#deduplication) or [downsampling](https://docs.victoriametrics.com/victoriametrics/single-server-victoriametrics/#downsampling) to delta temporality metrics — this may cause data loss.
+</Warning>
+
+## Label sanitization
+
+By default, VictoriaMetrics stores ingested OTLP metric points as-is without any transformation. The following flags enable name normalization:
+
+<AccordionGroup>
+  <Accordion title="-usePromCompatibleNaming">
+    Replaces characters unsupported by Prometheus with `_` in all metric names and labels, for **all** ingestion protocols.
+
+    Example: `process.cpu.time{service.name="foo"}` → `process_cpu_time{service_name="foo"}`
+  </Accordion>
+  <Accordion title="-opentelemetry.usePrometheusNaming">
+    Converts metric names and labels to the [OTLP → Prometheus specification](https://github.com/open-telemetry/opentelemetry-specification/blob/v1.33.0/specification/compatibility/prometheus_and_openmetrics.md#otlp-metric-points-to-prometheus) for metrics ingested via OTLP only.
+
+    Example: `process.cpu.time{service.name="foo"}` → `process_cpu_time_seconds_total{service_name="foo"}`
+  </Accordion>
+  <Accordion title="-opentelemetry.convertMetricNamesToPrometheus">
+    Converts **only metric names** (not labels) according to the OTLP → Prometheus specification.
+
+    Example: `process.cpu.time{service.name="foo"}` → `process_cpu_time_seconds_total{service.name="foo"}`
+  </Accordion>
+</AccordionGroup>
+
+These flags apply to vmagent, vminsert, or VictoriaMetrics single-node.
+
+## Resource attributes
+
+By default, VictoriaMetrics promotes all [OpenTelemetry resource attributes](https://opentelemetry.io/docs/specs/otel/resource/data-model/) to labels and attaches them to all ingested OTLP metrics.

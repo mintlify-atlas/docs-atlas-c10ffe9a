@@ -1,97 +1,61 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: VictoriaMetrics Documentation
+description: Fast, cost-effective monitoring solution and time series database compatible with Prometheus, Grafana, InfluxDB, and OpenTelemetry.
 ---
 
-## Setting up
+VictoriaMetrics is a high-performance time series database and monitoring platform. It serves as a drop-in replacement for Prometheus while delivering significantly better performance and lower resource usage.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Get VictoriaMetrics running in minutes with Docker or a binary release
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Key Concepts" icon="lightbulb" href="/key-concepts">
+    Understand metrics, time series, queries, and the VictoriaMetrics data model
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Single-Node Deployment" icon="server" href="/deployment/single-node">
+    Deploy the all-in-one binary — the right choice for most workloads
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="Cluster Deployment" icon="network-wired" href="/deployment/cluster">
+    Scale horizontally with vminsert, vmstorage, and vmselect
   </Card>
-</Columns>
+  <Card title="MetricsQL Reference" icon="code" href="/reference/metricsql">
+    Explore MetricsQL — VictoriaMetrics' PromQL-compatible query language
+  </Card>
+  <Card title="HTTP API Reference" icon="brackets-curly" href="/reference/api">
+    Full API documentation for ingestion, querying, and management
+  </Card>
+</CardGroup>
 
-## Create beautiful pages
+## Components
 
-Everything you need to create world-class documentation.
+<CardGroup cols={2}>
+  <Card title="vmagent" icon="satellite-dish" href="/components/vmagent">
+    Lightweight scraping agent with Prometheus compatibility and multi-destination remote write
+  </Card>
+  <Card title="vmalert" icon="bell" href="/components/vmalert">
+    Alerting and recording rules engine compatible with Prometheus rule syntax
+  </Card>
+  <Card title="vmauth" icon="shield-halved" href="/components/vmauth">
+    HTTP proxy for authentication, routing, and load balancing
+  </Card>
+  <Card title="vmctl" icon="terminal" href="/components/vmctl">
+    CLI tool for migrating data from Prometheus, InfluxDB, Thanos, and more
+  </Card>
+</CardGroup>
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+## Integrations
 
-## Need inspiration?
-
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+<CardGroup cols={2}>
+  <Card title="Prometheus" icon="circle-dot" href="/integrations/prometheus">
+    Configure remote_write and scrape exporters via VictoriaMetrics
+  </Card>
+  <Card title="Grafana" icon="chart-line" href="/integrations/grafana">
+    Use the native VictoriaMetrics datasource plugin or standard Prometheus datasource
+  </Card>
+  <Card title="OpenTelemetry" icon="diagram-project" href="/integrations/opentelemetry">
+    Ingest OTLP metrics directly or via the OpenTelemetry Collector
+  </Card>
+  <Card title="InfluxDB" icon="database" href="/integrations/influxdb">
+    Send InfluxDB line protocol data over HTTP, TCP, or UDP
+  </Card>
+</CardGroup>

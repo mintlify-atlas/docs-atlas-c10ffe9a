@@ -1,0 +1,221 @@
+---
+title: "vmctl"
+description: "Command-line tool for migrating time series data into VictoriaMetrics from Prometheus, InfluxDB, and other sources."
+---
+
+`vmctl` is a migration CLI that moves historical time series data into VictoriaMetrics from various sources. It acts as a proxy — reading data from the source and writing it to VictoriaMetrics via the native import API.
+
+## Available subcommands
+
+| Subcommand | Source |
+|------------|--------|
+| `prometheus` | Prometheus snapshot (on-disk TSDB blocks) |
+| `influx` | InfluxDB v1 |
+| `opentsdb` | OpenTSDB |
+| `remote-read` | Any system supporting Prometheus remote read (Thanos, Cortex, Mimir, Promscale) |
+| `vm-native` | VictoriaMetrics to VictoriaMetrics (single-node or cluster) |
+| `verify-block` | Verify exported native format blocks (no migration) |
+
+## Installation
+
+`vmctl` ships as part of the `vmutils-*` archive on the [releases page](https://github.com/VictoriaMetrics/VictoriaMetrics/releases/latest), and is also available as a Docker image on [Docker Hub](https://hub.docker.com/r/victoriametrics/vmctl/).
+
+```sh
+wget https://github.com/VictoriaMetrics/VictoriaMetrics/releases/download/v1.139.0/vmutils-linux-amd64-v1.139.0.tar.gz
+tar xzf vmutils-linux-amd64-v1.139.0.tar.gz
+./vmctl-prod --help
+```
+
+## Migration examples
+
+<Tabs>
+  <Tab title="Prometheus">
+    Migrate data from a Prometheus snapshot to VictoriaMetrics.
+
+    **Step 1:** Take a snapshot of your Prometheus data:
+
+    ```sh
+    curl -XPOST http://localhost:9090/api/v1/admin/tsdb/snapshot
+    # Snapshot is created at: /path/to/prometheus/data/snapshots/<snapshot-name>
+    ```
+
+    **Step 2:** Run vmctl:
+
+    ```sh
+    ./vmctl prometheus \
+      --prom-snapshot=/path/to/prometheus/data/snapshots/<snapshot-name> \
+      --vm-addr=http://localhost:8428
+    ```
+
+    **With time filtering:**
+
+    ```sh
+    ./vmctl prometheus \
+      --prom-snapshot=/path/to/snapshot \
+      --prom-filter-time-start=2020-02-07T00:07:01Z \
+      --prom-filter-time-end=2020-02-11T00:07:01Z \
+      --vm-addr=http://localhost:8428
+    ```
+
+    **With label filtering:**
+
+    ```sh
+    ./vmctl prometheus \
+      --prom-snapshot=/path/to/snapshot \
+      --prom-filter-label="__name__" \
+      --prom-filter-label-value="node_.*" \
+      --vm-addr=http://localhost:8428
+    ```
+  </Tab>
+  <Tab title="InfluxDB">
+    Migrate data from InfluxDB v1 to VictoriaMetrics.
+
+    ```sh
+    ./vmctl influx \
+      --influx-addr=http://localhost:8086 \
+      --influx-database=benchmark \
+      --vm-addr=http://localhost:8428
+    ```
+
+    **With time filtering:**
+
+    ```sh
+    ./vmctl influx \
+      --influx-addr=http://localhost:8086 \
+      --influx-database=benchmark \
+      --influx-filter-time-start="2020-01-01T00:00:00Z" \
+      --influx-filter-time-end="2020-12-31T23:59:59Z" \
+      --vm-addr=http://localhost:8428
+    ```
+
+    **With series filtering:**
+
+    ```sh
+    ./vmctl influx \
+      --influx-database=benchmark \
+      --influx-filter-series="on benchmark from cpu where hostname='host_1703'" \
+      --vm-addr=http://localhost:8428
+    ```
+
+    <Note>
+      InfluxDB fields are mapped to VictoriaMetrics metric names as `{measurement}_{field}`. Tags become labels. For example, `cpu,host=server01 usage=0.64` becomes `cpu_usage{host="server01"} 0.64`.
+    </Note>
+  </Tab>
+  <Tab title="Remote read">
+    Migrate from any system that supports Prometheus remote read protocol (Thanos, Cortex, Mimir, Promscale):
+
+    ```sh
+    ./vmctl remote-read \
+      --remote-read-src-addr=http://thanos-query:10902 \
+      --remote-read-filter-time-start=2023-01-01T00:00:00Z \
+      --remote-read-filter-time-end=2023-06-01T00:00:00Z \
+      --vm-addr=http://localhost:8428
+    ```
+
+    Use `--remote-read-step-interval` to process data in smaller chunks and reduce source load:
+
+    ```sh
+    ./vmctl remote-read \
+      --remote-read-src-addr=http://cortex:9009 \
+      --remote-read-filter-time-start=2023-01-01T00:00:00Z \
+      --remote-read-step-interval=day \
+      --vm-addr=http://localhost:8428
+    ```
+  </Tab>
+  <Tab title="vm-native">
+    Migrate data between VictoriaMetrics instances using the native binary protocol — single-node to single-node, cluster to cluster, or cross-topology:
+
+    ```sh
+    ./vmctl vm-native \
+      --vm-native-src-addr=http://source-vm:8428 \
+      --vm-native-dst-addr=http://dest-vm:8428 \
+      --vm-native-filter-time-start=2022-11-20T00:00:00Z \
+      --vm-native-filter-match='{__name__!~"vm_.*"}'
+    ```
+
+    **From cluster to single-node:**
+
+    ```sh
+    ./vmctl vm-native \
+      --vm-native-src-addr=http://vmselect:8481/select/0/prometheus \
+      --vm-native-dst-addr=http://single-vm:8428 \
+      --vm-native-filter-time-start=2022-11-20T00:00:00Z \
+      --vm-native-step-interval=month
+    ```
+
+    Use `--vm-native-step-interval` (`month`, `week`, `day`, `hour`, `minute`) to split large migrations into smaller requests and reduce pressure on the source.
+  </Tab>
+</Tabs>
+
+## Configuring the destination
+
+For single-node VictoriaMetrics:
+
+```sh
+--vm-addr=http://<victoriametrics-host>:8428
+```
+
+For cluster VictoriaMetrics, use the `vminsert` address and specify the account ID:
+
+```sh
+--vm-addr=http://<vminsert-host>:8480
+--vm-account-id=0
+```
+
+## Common options
+
+| Flag | Description |
+|------|-------------|
+| `--vm-addr` | VictoriaMetrics address for import requests |
+| `--vm-concurrency` | Number of concurrent import workers (default `2`) |
+| `--vm-batch-size` | Number of samples per import request (default `200000`) |
+| `--vm-rate-limit` | Rate limit for data transfer in bytes per second |
+| `--vm-extra-label` | Add an extra label to all imported series (e.g. `env=prod`) |
+| `--vm-round-digits` | Round sample values to N decimal places to improve compression |
+| `-s` | Silent mode — skip user confirmation prompts |
+| `--disable-progress-bar` | Disable the progress bar during import |
+
+<Tip>
+  Use `--vm-extra-label` to tag all migrated series with a source identifier, for example `--vm-extra-label=migrated_from=prometheus`. This makes it easy to track which data was migrated.
+</Tip>
+
+## Monitoring migration progress
+
+Push internal metrics to VictoriaMetrics during long-running migrations:
+
+```sh
+./vmctl influx \
+  --influx-addr=http://localhost:8086 \
+  --influx-database=mydb \
+  --vm-addr=http://localhost:8428 \
+  --pushmetrics.url=http://localhost:8428/api/v1/import/prometheus \
+  --pushmetrics.extraLabel='job="vmctl"' \
+  --pushmetrics.extraLabel='instance="migration-1"'
+```
+
+Track progress with PromQL:
+
+```promql
+# Influx migration completion percentage
+vmctl_influx_migration_series_processed / vmctl_influx_migration_series_total * 100
+
+# vm-native migration completion percentage
+vmctl_vm_native_migration_metrics_processed / vmctl_vm_native_migration_metrics_total * 100
+
+# Retry rate
+rate(vmctl_backoff_retries_total[5m])
+```
+
+## Verify exported blocks
+
+Verify the integrity of data exported from VictoriaMetrics in native format before importing it elsewhere:
+
+```sh
+# Export blocks from VictoriaMetrics
+curl localhost:8428/api/v1/export/native -g \
+  -d 'match[]={__name__!=""}' \
+  -o exported_data_block
+
+# Verify the block
+./vmctl verify-block exported_data_block
+```

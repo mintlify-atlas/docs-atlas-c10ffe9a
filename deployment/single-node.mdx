@@ -1,0 +1,179 @@
+---
+title: "Single-node deployment"
+description: "Deploy the all-in-one VictoriaMetrics binary for most production workloads"
+---
+
+VictoriaMetrics single-node is a single process that handles data ingestion, storage, and querying. It scales vertically with CPU, RAM, and disk, and has been proven in production at ingestion rates exceeding 1.5 million samples per second with 50+ million active time series.
+
+## When to use single-node vs cluster
+
+<CardGroup cols={2}>
+  <Card title="Use single-node when" icon="circle-check">
+    - Ingestion rate is below ~1 million data points per second
+    - You want simpler operations and configuration
+    - You need a drop-in replacement for Prometheus or Thanos
+    - You want lower infrastructure cost
+  </Card>
+  <Card title="Use cluster when" icon="circle-nodes">
+    - Ingestion rate exceeds 1 million data points per second
+    - You need multi-tenancy with separate namespaces
+    - You require horizontal scalability across many nodes
+    - You need independent scaling of ingest and query paths
+  </Card>
+</CardGroup>
+
+<Note>
+  Single-node VictoriaMetrics scales well with the number of CPU cores, RAM, and available storage. It can often substitute moderately sized clusters built with Thanos, M3DB, Cortex, InfluxDB, or TimescaleDB.
+</Note>
+
+## Installation walkthrough
+
+<Steps>
+  <Step title="Download the binary">
+    Download the latest `victoria-metrics` binary for your platform from the [releases page](https://github.com/VictoriaMetrics/VictoriaMetrics/releases/latest). Binary releases are available for Linux, macOS, and Windows (amd64, arm64).
+
+    ```bash
+    # Linux amd64 example
+    wget https://github.com/VictoriaMetrics/VictoriaMetrics/releases/latest/download/victoria-metrics-linux-amd64-prod.tar.gz
+    tar -xzf victoria-metrics-linux-amd64-prod.tar.gz
+    ```
+  </Step>
+
+  <Step title="Start VictoriaMetrics">
+    Run VictoriaMetrics with the minimum required flags. All data is stored in the directory specified by `-storageDataPath`.
+
+    <CodeGroup>
+
+    ```bash binary
+    ./victoria-metrics-prod \
+      -storageDataPath=/var/lib/victoria-metrics \
+      -retentionPeriod=3mo \
+      -httpListenAddr=:8428
+    ```
+
+    ```bash docker
+    docker run -d \
+      --name victoria-metrics \
+      -p 8428:8428 \
+      -v /var/lib/victoria-metrics:/storage \
+      victoriametrics/victoria-metrics:v1.139.0 \
+      -storageDataPath=/storage \
+      -retentionPeriod=3mo \
+      -httpListenAddr=:8428
+    ```
+
+    </CodeGroup>
+  </Step>
+
+  <Step title="Verify it is running">
+    VictoriaMetrics exposes its HTTP API on port `8428` by default. Check the `/health` endpoint:
+
+    ```bash
+    curl http://localhost:8428/health
+    ```
+
+    A healthy instance returns `OK`.
+  </Step>
+
+  <Step title="Open VMUI">
+    The built-in web UI is available at `http://localhost:8428/vmui`. Use it to run MetricsQL queries, explore metrics, inspect cardinality, and debug relabeling rules.
+  </Step>
+
+  <Step title="Configure Prometheus remote_write (optional)">
+    To send metrics from Prometheus into VictoriaMetrics, add the following to your `prometheus.yml`:
+
+    ```yaml
+    remote_write:
+      - url: http://<victoriametrics-host>:8428/api/v1/write
+    ```
+  </Step>
+</Steps>
+
+## Key command-line flags
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `-storageDataPath` | `victoria-metrics-data` | Directory for all stored data. Set to a persistent volume in production. |
+| `-retentionPeriod` | `1` (month) | Retention period for data. Accepts values like `1`, `3mo`, `1y`, `30d`. Minimum is `24h`. |
+| `-httpListenAddr` | `:8428` | TCP address for the HTTP server (metrics ingestion and querying). |
+| `-selfScrapeInterval` | `0` (disabled) | Interval for scraping VictoriaMetrics's own `/metrics` endpoint and storing internal telemetry. |
+| `-promscrape.config` | — | Path to a Prometheus-compatible `prometheus.yml` for scraping targets. |
+| `-maxIngestionRate` | `0` (unlimited) | Maximum ingestion rate in samples per second. Useful on CPU-constrained hosts. |
+| `-search.maxConcurrentRequests` | auto | Maximum number of concurrent query requests. |
+
+Pass `-help` to the binary to list all available flags with descriptions and defaults.
+
+## HTTP API endpoints
+
+VictoriaMetrics exposes a Prometheus-compatible API on port `8428`:
+
+| Endpoint | Description |
+|----------|-------------|
+| `/api/v1/write` | Prometheus remote write ingestion |
+| `/api/v1/query` | Instant PromQL/MetricsQL query |
+| `/api/v1/query_range` | Range PromQL/MetricsQL query |
+| `/api/v1/series` | Series metadata query |
+| `/api/v1/labels` | Label names query |
+| `/api/v1/export` | Export time series in JSON line format |
+| `/api/v1/import` | Import JSON line format data |
+| `/api/v1/admin/tsdb/delete_series` | Delete series by selector |
+| `/snapshot/create` | Create an instant snapshot for backup |
+| `/metrics` | Internal Prometheus-format metrics |
+| `/vmui` | Built-in web UI |
+| `/health` | Health check endpoint |
+
+## VMUI
+
+VMUI is the built-in query and exploration interface available at `http://localhost:8428/vmui`. It provides:
+
+- **Query tab** — ad-hoc MetricsQL queries with graphs and table views
+- **Metrics explorer** — browse metrics exported by a specific job or instance
+- **Cardinality explorer** — identify high-cardinality metrics and labels
+- **Top queries** — see the most frequent and slowest queries
+- **Active queries** — inspect currently running queries
+- **Tools** — relabeling debugger, downsampling filter debugger, query trace analyzer
+
+## High-availability setup
+
+To run single-node VictoriaMetrics in a highly available configuration:
+
+1. Run two identically configured VictoriaMetrics instances in separate availability zones.
+2. Use [vmagent](https://docs.victoriametrics.com/victoriametrics/vmagent/) with multiple `-remoteWrite.url` flags to replicate data into both instances simultaneously:
+
+   ```bash
+   /path/to/vmagent \
+     -remoteWrite.url=http://<vm-az1>:8428/api/v1/write \
+     -remoteWrite.url=http://<vm-az2>:8428/api/v1/write
+   ```
+
+3. Use [vmauth](https://docs.victoriametrics.com/victoriametrics/vmauth/) to route read queries to the primary instance and fail over to the secondary when the primary is unavailable.
+
+Both vmagent and Prometheus buffer collected data locally when a remote storage is unavailable, so no data is lost during a temporary outage.
+
+## Upgrading
+
+VictoriaMetrics is safe to upgrade across multiple versions unless the release notes say otherwise. The upgrade procedure is:
+
+<Steps>
+  <Step title="Gracefully stop the process">
+    Send `SIGINT` to the VictoriaMetrics process:
+
+    ```bash
+    kill -INT <pid>
+    ```
+
+    Wait for the process to stop cleanly. This typically takes a few seconds.
+  </Step>
+
+  <Step title="Replace the binary">
+    Download the new release binary and replace the existing one.
+  </Step>
+
+  <Step title="Start with the same flags">
+    Restart VictoriaMetrics using the same command-line flags as before.
+  </Step>
+</Steps>
+
+<Tip>
+  Prometheus and vmagent both buffer data locally during VictoriaMetrics restarts, so no data points are dropped during upgrades.
+</Tip>

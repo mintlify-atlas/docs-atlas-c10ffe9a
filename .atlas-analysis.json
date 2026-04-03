@@ -1,0 +1,100 @@
+{
+  "projectType": "data-platform",
+  "projectName": "VictoriaMetrics",
+  "projectDescription": "A fast, cost-effective, and scalable time series database and monitoring solution compatible with Prometheus, Graphite, InfluxDB, and OpenTelemetry.",
+  "theme": "aspen",
+  "primaryColor": "#7c7c7c",
+  "lightColor": "#0b0b0b",
+  "darkColor": "#d1d1d1",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "key-concepts"
+            ]
+          },
+          {
+            "group": "Deployment",
+            "pages": [
+              "deployment/single-node",
+              "deployment/cluster",
+              "deployment/docker",
+              "deployment/kubernetes"
+            ]
+          },
+          {
+            "group": "Components",
+            "pages": [
+              "components/vmagent",
+              "components/vmalert",
+              "components/vmauth",
+              "components/vmgateway",
+              "components/vmbackup",
+              "components/vmctl"
+            ]
+          },
+          {
+            "group": "Integrations",
+            "pages": [
+              "integrations/prometheus",
+              "integrations/grafana",
+              "integrations/influxdb",
+              "integrations/opentelemetry",
+              "integrations/datadog"
+            ]
+          },
+          {
+            "group": "Operations",
+            "pages": [
+              "operations/stream-aggregation",
+              "operations/relabeling",
+              "operations/backup-restore",
+              "operations/troubleshooting"
+            ]
+          },
+          {
+            "group": "Reference",
+            "pages": [
+              "reference/metricsql",
+              "reference/api",
+              "reference/enterprise",
+              "reference/faq"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "High-performance time series database with up to 20x faster ingestion than InfluxDB",
+    "MetricsQL — PromQL-compatible query language with extra features",
+    "Single-node and horizontally scalable cluster deployments",
+    "Multi-protocol ingestion: Prometheus, InfluxDB, Graphite, OpenTelemetry, DataDog, OpenTSDB",
+    "vmagent for lightweight metric scraping and remote write",
+    "vmalert for alerting and recording rules",
+    "vmauth for authentication, routing, and load balancing",
+    "Stream aggregation for real-time metric processing",
+    "Up to 7x less RAM than Prometheus and 70x better compression than TimescaleDB",
+    "Enterprise features: anomaly detection, multi-retention, downsampling, backup automation"
+  ],
+  "publicApiSurface": [
+    "GET /api/v1/query — Instant query (PromQL/MetricsQL)",
+    "GET /api/v1/query_range — Range query",
+    "GET /api/v1/series — Series metadata",
+    "GET /api/v1/labels — Label names",
+    "GET /api/v1/label/<name>/values — Label values",
+    "POST /api/v1/write — Prometheus remote write ingest",
+    "POST /influx/write — InfluxDB line protocol ingest",
+    "POST /opentelemetry/v1/metrics — OpenTelemetry metrics ingest",
+    "GET /api/v1/export — Export time series data",
+    "GET /snapshot/create — Create instant snapshot",
+    "GET /metrics — Internal VictoriaMetrics metrics",
+    "GET /api/v1/status/tsdb — TSDB status and cardinality"
+  ]
+}

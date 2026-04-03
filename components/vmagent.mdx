@@ -1,0 +1,236 @@
+---
+title: "vmagent"
+description: "Lightweight metrics collection agent with Prometheus scraping and remote write"
+---
+
+`vmagent` is a lightweight agent for collecting metrics from various sources, applying relabeling and filtering, and forwarding them to VictoriaMetrics or any other remote storage via Prometheus `remote_write` protocol.
+
+<CardGroup cols={2}>
+  <Card title="Prometheus-compatible scraping" icon="radar">
+    Drop-in replacement for Prometheus scraping with lower RAM, CPU, and network usage.
+  </Card>
+  <Card title="Multi-protocol push ingestion" icon="arrow-down-to-bracket">
+    Accepts metrics via InfluxDB, DataDog, OpenTelemetry, Prometheus remote write, and more.
+  </Card>
+  <Card title="Multi-destination remote write" icon="arrow-up-right">
+    Replicate or shard outgoing metrics across multiple remote storage endpoints simultaneously.
+  </Card>
+  <Card title="Persistent on-disk queue" icon="database">
+    Buffers metrics locally when remote storage is unavailable, resuming automatically on reconnect.
+  </Card>
+  <Card title="Relabeling and filtering" icon="filter">
+    Add, remove, or modify labels and drop unwanted series before forwarding.
+  </Card>
+  <Card title="Stream aggregation" icon="chart-bar">
+    Aggregate incoming samples by time and labels to reduce cardinality before remote write.
+  </Card>
+</CardGroup>
+
+## Quick start
+
+<Steps>
+  <Step title="Download the binary">
+    Download the `vmutils-*` archive from the [releases page](https://github.com/VictoriaMetrics/VictoriaMetrics/releases/latest) and unpack it. Docker images are also available on [Docker Hub](https://hub.docker.com/r/victoriametrics/vmagent/tags).
+  </Step>
+  <Step title="Run with remote write only">
+    Forward any push-based metrics received on port 8429 to a VictoriaMetrics instance:
+
+    ```bash
+    /path/to/vmagent -remoteWrite.url=https://victoria-metrics-host:8428/api/v1/write
+    ```
+  </Step>
+  <Step title="Run with Prometheus scraping">
+    Point vmagent at your existing `prometheus.yml` and a remote write destination:
+
+    ```bash
+    /path/to/vmagent \
+      -promscrape.config=/path/to/prometheus.yml \
+      -remoteWrite.url=https://victoria-metrics-host:8428/api/v1/write
+    ```
+  </Step>
+</Steps>
+
+<Tip>
+  Pass `-help` to `vmagent` to see the full list of supported command-line flags with their descriptions.
+</Tip>
+
+## Scrape configuration
+
+`vmagent` reads the `global` and `scrape_configs` sections from a standard Prometheus config file. Pass the path via `-promscrape.config`:
+
+```yaml
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: node
+    static_configs:
+      - targets:
+          - localhost:9100
+
+  - job_name: custom_headers
+    headers:
+      - "TenantID: abc"
+      - "My-Auth: TopSecret"
+    static_configs:
+      - targets:
+          - app-server:8080
+
+  - job_name: kubernetes_pods
+    kubernetes_sd_configs:
+      - role: pod
+```
+
+<Note>
+  `vmagent` ignores the `remote_write` section of the Prometheus config file. Use the `-remoteWrite.*` command-line flags instead.
+</Note>
+
+You can load scrape configs from multiple files using `scrape_config_files`:
+
+```yaml
+scrape_config_files:
+  - configs/*.yml
+  - single_scrape_config.yml
+  - https://config-server/scrape_config.yml
+```
+
+## Pushing metrics to vmagent
+
+`vmagent` accepts metrics via the same push protocols as VictoriaMetrics single-node:
+
+<AccordionGroup>
+  <Accordion title="Prometheus remote write">
+    ```bash
+    curl -X POST http://vmagent:8429/api/v1/write \
+      --data-binary @metrics.pb \
+      -H 'Content-Type: application/x-protobuf'
+    ```
+  </Accordion>
+  <Accordion title="InfluxDB line protocol">
+    ```bash
+    curl -X POST http://vmagent:8429/write \
+      --data-binary 'cpu_load,host=server01 value=0.64'
+    ```
+  </Accordion>
+  <Accordion title="DataDog submit metrics API">
+    Configure the DataDog agent to send metrics to `http://vmagent:8429/datadog/`.
+  </Accordion>
+  <Accordion title="OpenTelemetry HTTP API">
+    Send OTLP metrics to `http://vmagent:8429/opentelemetry/v1/metrics`.
+  </Accordion>
+  <Accordion title="Graphite plaintext">
+    Enable with `-graphiteListenAddr=:2003` and send metrics to that port.
+  </Accordion>
+  <Accordion title="OpenTSDB">
+    Enable with `-opentsdbListenAddr=:4242` for telnet protocol or `-opentsdbHTTPListenAddr=:4243` for HTTP.
+  </Accordion>
+</AccordionGroup>
+
+## Remote write to multiple destinations
+
+Use multiple `-remoteWrite.url` flags to replicate metrics to several backends simultaneously:
+
+```bash
+/path/to/vmagent \
+  -promscrape.config=/path/to/prometheus.yml \
+  -remoteWrite.url=https://victoria-metrics-primary:8428/api/v1/write \
+  -remoteWrite.url=https://victoria-metrics-backup:8428/api/v1/write
+```
+
+For a VictoriaMetrics cluster, write to the `vminsert` address:
+
+```bash
+/path/to/vmagent \
+  -promscrape.config=/path/to/prometheus.yml \
+  -remoteWrite.url=http://vminsert:8480/insert/0/prometheus/api/v1/write
+```
+
+To split metrics by environment using per-destination relabeling:
+
+```bash
+/path/to/vmagent \
+  -remoteWrite.url=http://dev-storage/api/v1/write \
+  -remoteWrite.urlRelabelConfig=relabelDev.yml \
+  -remoteWrite.url=http://prod-storage/api/v1/write \
+  -remoteWrite.urlRelabelConfig=relabelProd.yml
+```
+
+Where `relabelDev.yml` contains:
+
+```yaml
+- action: keep
+  source_labels: [env]
+  regex: "dev"
+```
+
+## Relabeling
+
+`vmagent` supports Prometheus-compatible relabeling at multiple stages: service discovery, per-scrape, global (all series), and per-destination. Use `-remoteWrite.relabelConfig` for global relabeling and `-remoteWrite.urlRelabelConfig` for per-destination relabeling.
+
+Example: drop all metrics except those with a specific job label:
+
+```yaml
+- action: keep
+  source_labels: [__name__]
+  regex: "node_.*"
+```
+
+## Stream aggregation
+
+Enable stream aggregation to reduce cardinality before remote write. Useful as a statsd alternative or to pre-aggregate high-frequency metrics:
+
+```bash
+/path/to/vmagent \
+  -remoteWrite.url=http://victoria-metrics:8428/api/v1/write \
+  -streamAggr.config=/path/to/stream-aggr.yml \
+  -streamAggr.dedupInterval=60s
+```
+
+To deduplicate HA pairs by dropping the `replica` label:
+
+```bash
+/path/to/vmagent \
+  -remoteWrite.url=http://remote-storage/api/v1/write \
+  -streamAggr.dropInputLabels=replica \
+  -streamAggr.dedupInterval=60s
+```
+
+## Performance tuning
+
+<AccordionGroup>
+  <Accordion title="Limiting disk buffer usage">
+    Control the maximum on-disk buffer size per remote write URL. Useful in IoT environments with limited storage:
+
+    ```bash
+    -remoteWrite.maxDiskUsagePerURL=1GB
+    ```
+  </Accordion>
+  <Accordion title="Sharding across multiple remote storages">
+    Spread outgoing time series evenly across all configured `-remoteWrite.url` backends:
+
+    ```bash
+    -remoteWrite.shardByURL \
+    -remoteWrite.shardByURL.labels=instance,__name__
+    ```
+  </Accordion>
+  <Accordion title="Cardinality limiting">
+    Limit the number of unique time series per scrape target or globally:
+
+    ```bash
+    -remoteWrite.maxHourlySeries=100000 \
+    -remoteWrite.maxDailySeries=500000
+    ```
+  </Accordion>
+  <Accordion title="Stream parsing for large targets">
+    Enable stream parsing to handle targets that expose millions of time series (e.g., Prometheus `/federate`):
+
+    ```yaml
+    scrape_configs:
+      - job_name: federate
+        stream_parse: true
+        static_configs:
+          - targets:
+              - prometheus:9090
+    ```
+  </Accordion>
+</AccordionGroup>

@@ -1,0 +1,106 @@
+---
+title: FAQ
+description: Frequently asked questions about VictoriaMetrics.
+---
+
+<AccordionGroup>
+  <Accordion title="What is VictoriaMetrics used for?">
+    VictoriaMetrics is used as a long-term time series database for storing and querying metrics from infrastructure, applications, IoT devices, Kubernetes clusters, and more. It commonly serves as a drop-in replacement for Prometheus, providing better performance and lower resource usage, or as a long-term storage backend for an existing Prometheus setup.
+  </Accordion>
+
+  <Accordion title="Can I use VictoriaMetrics instead of Prometheus?">
+    Yes, in most cases. VictoriaMetrics provides:
+    - Prometheus-compatible service discovery and scraping via [vmagent](/components/vmagent) and single-node VictoriaMetrics
+    - Prometheus-compatible alerting and recording rules via [vmalert](/components/vmalert)
+    - Prometheus-compatible querying in Grafana via the Prometheus datasource or the native VictoriaMetrics plugin
+
+    The main difference is that VictoriaMetrics is optimized for long-term storage and ingestion performance. For scraping, `vmagent` is the recommended replacement for the Prometheus scrape engine.
+  </Accordion>
+
+  <Accordion title="Should I use single-node or cluster?">
+    Start with **single-node** unless you have a specific need for horizontal scaling. The single-node version:
+    - Handles up to ~100 million active time series and ~2 million samples/second (real-world usage)
+    - Is simpler to configure and operate
+    - Scales vertically with CPU and RAM
+    - Supports [high-availability mode](https://docs.victoriametrics.com/victoriametrics/#high-availability) by running two instances with the same data
+
+    Use **cluster** when you need to ingest more than ~1 million data points per second, or when you need to scale read and write paths independently.
+  </Accordion>
+
+  <Accordion title="What is an active time series?">
+    A time series is considered "active" if it has received at least one new sample during the last hour. VictoriaMetrics tracks cardinality (the count of active time series) and memory usage scales with this number. High cardinality — usually caused by labels with high-variance values like user IDs or request IDs — is the most common cause of increased memory consumption.
+  </Accordion>
+
+  <Accordion title="How does VictoriaMetrics handle data retention?">
+    The default retention period is 1 month. You can set it with the `-retentionPeriod` flag:
+    ```bash
+    ./victoria-metrics -retentionPeriod=12   # 12 months
+    ./victoria-metrics -retentionPeriod=730d # 730 days
+    ./victoria-metrics -retentionPeriod=2y   # 2 years
+    ```
+    Data older than the retention period is automatically deleted. Enterprise users can configure [multiple retention periods](/reference/enterprise#multiple-retentions) for different metric subsets.
+  </Accordion>
+
+  <Accordion title="Is VictoriaMetrics compatible with Grafana?">
+    Yes. VictoriaMetrics works as a standard Prometheus datasource in Grafana — all existing Prometheus dashboards continue to work. There is also a [native VictoriaMetrics datasource plugin](/integrations/grafana) that unlocks additional MetricsQL features and provides better performance.
+  </Accordion>
+
+  <Accordion title="How does VictoriaMetrics compare to Thanos, Cortex, or Mimir?">
+    Key differences:
+    - **Simpler architecture**: VictoriaMetrics has no external dependencies (no Cassandra, DynamoDB, Memcache, Consul). The single-node version is a single binary.
+    - **Lower resource usage**: VictoriaMetrics typically uses 7x less RAM and 7x less disk space than Prometheus/Thanos/Cortex for the same dataset.
+    - **Better performance**: VictoriaMetrics outperforms competing solutions on both ingestion and query benchmarks.
+    - **Single-node viability**: The single-node version can replace medium-sized Thanos or Cortex clusters.
+
+    See the [Grafana Mimir vs VictoriaMetrics benchmark](https://victoriametrics.com/blog/mimir-benchmark/) and [Comparing Thanos to VictoriaMetrics cluster](https://medium.com/@valyala/comparing-thanos-to-victoriametrics-cluster-b193bea1683) for detailed comparisons.
+  </Accordion>
+
+  <Accordion title="How do I reduce memory usage?">
+    Common approaches:
+    1. **Reduce cardinality**: Identify high-cardinality labels with `/api/v1/status/tsdb` and remove or aggregate them at the source or via [relabeling](/operations/relabeling).
+    2. **Use stream aggregation**: Aggregate metrics before storage with [stream aggregation](/operations/stream-aggregation).
+    3. **Tune cache sizes**: Reduce `-storage.cacheSizeIndexDBDataBlocks` and similar flags (check `/flags` for current values).
+    4. **Add more RAM**: VictoriaMetrics scales well vertically.
+  </Accordion>
+
+  <Accordion title="How do I backfill historical data?">
+    VictoriaMetrics accepts out-of-order and historical data within the configured retention period. Use:
+    - **vmctl** for bulk imports from Prometheus, InfluxDB, or another VictoriaMetrics instance. See [vmctl docs](/components/vmctl).
+    - **`/api/v1/import`** for JSON-encoded historical metrics
+    - **`/api/v1/import/csv`** for CSV data
+    - **Prometheus remote_write** — VictoriaMetrics accepts data with any timestamp, not just recent ones.
+  </Accordion>
+
+  <Accordion title="Is VictoriaMetrics safe to upgrade?">
+    Yes. The recommended upgrade procedure is:
+    1. Check the [CHANGELOG](https://docs.victoriametrics.com/victoriametrics/changelog/) for breaking changes
+    2. Stop the running instance
+    3. Replace the binary (or update the Docker image tag)
+    4. Start the new version
+
+    VictoriaMetrics stores data in a forward-compatible format. Downgrading may require restoring from a snapshot if the new version has changed the storage format.
+  </Accordion>
+
+  <Accordion title="Does VictoriaMetrics support multi-tenancy?">
+    Yes, in the [cluster version](/deployment/cluster). Each tenant is identified by an `accountID` and optional `projectID` in the URL:
+    ```
+    # Write to tenant 42
+    http://vminsert:8480/insert/42/api/v1/write
+
+    # Query tenant 42
+    http://vmselect:8481/select/42/prometheus/api/v1/query?query=up
+    ```
+    Tenant data is logically isolated. Enterprise customers can use [vmgateway](/components/vmgateway) for per-tenant rate limiting and access control.
+  </Accordion>
+
+  <Accordion title="How do I monitor VictoriaMetrics itself?">
+    VictoriaMetrics exposes its own internal metrics at `/metrics` in Prometheus format. You can scrape this endpoint with vmagent or Prometheus and use the [official Grafana dashboards](https://grafana.com/grafana/dashboards/?search=victoriametrics) (dashboard IDs `10229` for single-node, `11176` for cluster) to visualize them.
+  </Accordion>
+</AccordionGroup>
+
+## Getting help
+
+- [GitHub Issues](https://github.com/VictoriaMetrics/VictoriaMetrics/issues) — bug reports and feature requests
+- [Slack community](https://slack.victoriametrics.com/) — community support
+- [Reddit r/VictoriaMetrics](https://www.reddit.com/r/VictoriaMetrics/) — discussion
+- [Enterprise support](mailto:info@victoriametrics.com) — for Enterprise customers

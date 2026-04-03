@@ -1,0 +1,435 @@
+---
+title: "Troubleshooting"
+description: "Diagnose and fix the most common VictoriaMetrics issues — high memory usage, slow queries, data gaps, high cardinality, and cluster instability."
+---
+
+This guide covers the most common operational problems with VictoriaMetrics and actionable steps to resolve them.
+
+## General checklist
+
+Before diving into a specific problem, run through this checklist:
+
+1. **Check your version.** Compare it to the [latest release](https://docs.victoriametrics.com/victoriametrics/changelog/). Many issues are fixed in newer versions.
+2. **Review command-line flags.** Remove any flags whose purpose is unclear — VictoriaMetrics is optimized to work well with default settings.
+3. **Check the logs.** They often contain the root cause and hints for a fix.
+4. **Search GitHub issues** at [github.com/VictoriaMetrics/VictoriaMetrics/issues](https://github.com/VictoriaMetrics/VictoriaMetrics/issues).
+
+## Problems
+
+<AccordionGroup>
+  <Accordion title="High memory usage / out-of-memory crashes">
+    ### Symptoms
+
+    - VictoriaMetrics process is killed by the OOM killer.
+    - Memory usage grows continuously.
+    - The process restarts unexpectedly.
+
+    ### Causes and fixes
+
+    **Improper command-line flags**
+
+    Avoid manually tuning cache sizes — this frequently causes OOM exceptions. If you see that caches need to be larger, migrate to a host with more RAM instead of adjusting flags.
+
+    **Heavy queries selecting millions of series**
+
+    A single query that fans out to millions of time series can exhaust memory. Use [query tracing](https://docs.victoriametrics.com/victoriametrics/single-server-victoriametrics/#query-tracing) to identify expensive queries:
+
+    ```sh
+    curl 'http://localhost:8428/api/v1/query_range?query=sum(rate(http_requests_total[5m]))&trace=1'
+    ```
+
+    Use [resource usage limits](https://docs.victoriametrics.com/victoriametrics/single-server-victoriametrics/#resource-usage-limits) to cap the number of series a query can touch.
+
+    **Insufficient free memory headroom**
+
+    Keep at least **50% of memory free** at steady state to handle workload spikes without crashing. See [capacity planning docs](https://docs.victoriametrics.com/victoriametrics/single-server-victoriametrics/#capacity-planning).
+
+    **High garbage collection overhead**
+
+    If the `CPU spent on GC` panel in the Grafana dashboard is high, reduce GC pressure at the cost of higher memory usage by increasing the `GOGC` environment variable:
+
+    ```sh
+    GOGC=100 ./victoria-metrics -storageDataPath=/var/lib/victoria-metrics-data
+    ```
+
+    VictoriaMetrics defaults to `GOGC=30`. Try `GOGC=100` and monitor the effect on both CPU and memory.
+  </Accordion>
+
+  <Accordion title="Slow queries">
+    ### Symptoms
+
+    - Grafana dashboards time out or show spinner.
+    - VictoriaMetrics logs queries exceeding `-search.logSlowQueryDuration` (default: 5s).
+    - The `top queries` page in [VMUI](https://docs.victoriametrics.com/victoriametrics/single-server-victoriametrics/#vmui) shows consistently slow queries.
+
+    ### Causes and fixes
+
+    **Long look-behind windows in alerting/recording rules**
+
+    Queries like `avg_over_time(up[30d])` must read all raw samples over 30 days on every evaluation. Reduce the window or increase the evaluation interval:
+
+    ```metricsql
+    # Before: scans 30 days of data on each eval
+    avg_over_time(up[30d]) > 0.99
+
+    # After: scans 10 days, 3x fewer reads
+    avg_over_time(up[10d]) > 0.99
+    ```
+
+    **Accidental subqueries**
+
+    `rate(sum(some_metric))` is implicitly converted to a subquery by MetricsQL. Always use `sum(rate(...))` instead:
+
+    ```metricsql
+    # Wrong — creates an expensive subquery
+    rate(sum(some_metric))
+
+    # Correct
+    sum(rate(some_metric[5m]))
+    ```
+
+    **Too many matching time series**
+
+    Add more specific label filters to reduce the number of series scanned:
+
+    ```metricsql
+    # Scans all jobs
+    rate(http_requests_total[5m])
+
+    # Scans only job=api
+    rate(http_requests_total{job="api"}[5m])
+    ```
+
+    **Enable query tracing to find the bottleneck**
+
+    ```sh
+    curl 'http://localhost:8428/api/v1/query?query=your_slow_query&trace=1'
+    ```
+
+    The trace shows time spent at each execution step and the volume of data processed.
+
+    **Add more resources**
+
+    For the cluster version, query performance is bounded by the resources of a single `vmselect` node. Upgrading `vmselect` CPU/RAM directly improves heavy query throughput.
+  </Accordion>
+
+  <Accordion title="Data gaps in graphs">
+    ### Symptoms
+
+    - Grafana shows gaps in otherwise continuous time series.
+    - Queries return `no data` for recent time ranges.
+
+    ### Causes and fixes
+
+    **Irregular scrape intervals**
+
+    VictoriaMetrics fills gaps automatically based on the **median** interval between samples. If scrape intervals are irregular (network delays, target restarts, irregular pushes), the median estimate is skewed, causing incorrect gap-filling.
+
+    Fix: use a static staleness interval matching Prometheus behavior:
+
+    ```sh
+    ./victoria-metrics \
+      -storageDataPath=/var/lib/victoria-metrics-data \
+      -search.minStalenessInterval=5m
+    ```
+
+    **Response cache returning stale results after backfilling**
+
+    If older-timestamped data was ingested after the fact (backfilling), the response cache may serve incorrect results.
+
+    Disable cache temporarily:
+    - In VMUI: toggle **Disable cache** on the query page.
+    - Via query parameter: append `nocache=1` to `/api/v1/query_range`.
+    - Via flag: `-search.disableCache` on single-node, or on all `vmselect` nodes in a cluster.
+
+    Reset the cache without disabling it:
+    ```sh
+    curl http://localhost:8428/internal/resetRollupResultCache
+    ```
+
+    **Recently written data not yet visible**
+
+    VictoriaMetrics has a small [query latency](https://docs.victoriametrics.com/victoriametrics/keyconcepts/#query-latency) for very recent data. This is expected behavior.
+
+    **Cluster returning partial responses**
+
+    When some `vmstorage` nodes are unavailable, the cluster returns partial data by default. To require complete responses:
+
+    ```sh
+    # On vmselect nodes:
+    ./vmselect -search.denyPartialResponse
+    ```
+
+    Or per-request: append `deny_partial_response=1` to your query URL.
+  </Accordion>
+
+  <Accordion title="High cardinality">
+    ### Symptoms
+
+    - Very large number of active time series (visible in the Grafana dashboard).
+    - Slow ingestion (`slow inserts` graph above 5%).
+    - High memory usage on `vmstorage` or single-node VictoriaMetrics.
+    - High disk usage from `indexdb`.
+
+    ### Causes and fixes
+
+    **Identify the source of cardinality**
+
+    Use the [cardinality explorer](https://docs.victoriametrics.com/victoriametrics/single-server-victoriametrics/#cardinality-explorer) at `http://localhost:8428/vmui/#/cardinality` to find which metric names and labels have the most unique values.
+
+    **High churn rate**
+
+    High churn rate (many new time series per day) causes `indexdb` to grow rapidly and slows ingestion. Check the `Churn rate` graph in the Grafana dashboard. Common causes:
+
+    - Labels with frequently changing values: timestamps, session IDs, request IDs, UUIDs.
+    - Kubernetes pod restarts generating new `pod` label values.
+
+    Check the `indexdb` ratio:
+    ```metricsql
+    sum(vm_data_size_bytes{type=~"indexdb/.+"}) without(type)
+      /
+    sum(vm_data_size_bytes{type=~"(storage|indexdb)/.+"}) without(type)
+    ```
+
+    If this exceeds 0.5, you have a high churn rate problem.
+
+    **Drop high-cardinality labels using relabeling**
+
+    Use `metric_relabel_configs` to drop labels that cause cardinality explosion before storage:
+
+    ```yaml
+    scrape_configs:
+      - job_name: "api"
+        metric_relabel_configs:
+          - action: labeldrop
+            regex: "(request_id|session_id|user_id)"
+    ```
+
+    **Use stream aggregation to aggregate away labels**
+
+    ```yaml
+    - match: 'http_requests_total'
+      interval: 30s
+      without: [path, user]
+      outputs: [total]
+    ```
+
+    **`storage/tsid` cache miss**
+
+    If the `Slow inserts` graph exceeds 5%, the `storage/tsid` cache cannot hold all active time series. Solutions:
+    - Add more RAM to the host.
+    - Reduce the number of active time series.
+    - For a cluster, add more `vmstorage` nodes.
+  </Accordion>
+
+  <Accordion title="Slow data ingestion">
+    ### Symptoms
+
+    - Ingestion throughput lower than expected.
+    - `TooHighSlowInsertsRate` alert firing.
+    - `connection saturation` graph at 100% in the cluster dashboard.
+
+    ### Causes and fixes
+
+    **Memory shortage for active time series**
+
+    The `storage/tsid` cache miss rate directly impacts ingestion speed. See the [high cardinality section](#high-cardinality) for diagnosis and fixes.
+
+    **High churn rate**
+
+    Registering a new time series in `indexdb` is much slower than writing a sample to an existing series. Reduce churn by removing volatile labels. See the [high cardinality section](#high-cardinality).
+
+    **Insufficient free resources**
+
+    VictoriaMetrics needs headroom to handle spikes:
+    - At least 50% free CPU
+    - At least 50% free memory
+    - At least 20% free disk space
+
+    **Network latency in the cluster**
+
+    In cluster mode, `vminsert` sends data to `vmstorage` synchronously — high network latency between them directly limits ingestion throughput. Keep all cluster components in the same network/datacenter.
+
+    **Inconsistent label ordering**
+
+    If the same time series arrives with labels in different orders, VictoriaMetrics must look up each variant. Enable label sorting to normalize order at the cost of slightly higher CPU:
+
+    ```sh
+    # Single-node
+    ./victoria-metrics -sortLabels=true
+
+    # Cluster vminsert
+    ./vminsert -sortLabels=true
+    ```
+
+    **High GC overhead**
+
+    If garbage collection is consuming significant CPU, increase `GOGC` to reduce GC frequency:
+
+    ```sh
+    GOGC=100 ./victoria-metrics ...
+    ```
+  </Accordion>
+
+  <Accordion title="Cluster instability">
+    ### Symptoms
+
+    - Intermittent errors from `vminsert` or `vmselect`.
+    - `vmstorage` nodes reporting high CPU or memory.
+    - Queries returning errors during rolling restarts.
+
+    ### Causes and fixes
+
+    **Insufficient resources for workload spikes**
+
+    Maintain at least 50% free CPU and 50% free memory on all cluster nodes. See [cluster resource usage limits](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/#resource-usage-limits).
+
+    **Rolling restarts increase load on remaining nodes**
+
+    When 1 of N `vmstorage` nodes is restarted, the remaining `N-1` nodes carry `100%/(N-1)` extra load. For `N=3`, that is 50% extra load. Run at least 8 `vmstorage` nodes to reduce per-node impact during maintenance.
+
+    **Network instability between components**
+
+    If resource usage is normal but errors persist, investigate network quality between cluster components. Increase timeouts to tolerate transient latency spikes:
+
+    ```sh
+    ./vminsert -vmstorageDialTimeout=10s
+    ./vmselect -search.maxQueueDuration=30s
+    ```
+
+    **Inconsistent label ordering causing uneven sharding**
+
+    `vminsert` uses time series name and label order as the sharding key. If label order is inconsistent, some `vmstorage` nodes receive more data than others. Enable label sorting on `vminsert`:
+
+    ```sh
+    ./vminsert -sortLabels=true
+    ```
+  </Accordion>
+
+  <Accordion title="Too much disk space used">
+    ### Symptoms
+
+    - Disk usage grows faster than expected.
+    - Disk usage alert firing.
+    - Less than 20% disk space free.
+
+    ### Causes and fixes
+
+    **Old snapshots accumulating**
+
+    Snapshots persist until manually deleted. List and delete old ones:
+
+    ```sh
+    # List snapshots
+    curl http://localhost:8428/snapshot/list
+
+    # Delete a specific snapshot
+    curl http://localhost:8428/snapshot/delete?snapshot=<snapshot-name>
+
+    # Delete all snapshots
+    curl http://localhost:8428/snapshot/delete_all
+    ```
+
+    **High churn rate bloating indexdb**
+
+    The `indexdb` directory stores time series metadata. Under high churn rate, `indexdb` can exceed the size of `data`. Check the ratio with:
+
+    ```metricsql
+    sum(vm_data_size_bytes{type=~"indexdb/.+"}) without(type)
+      /
+    sum(vm_data_size_bytes{type=~"(storage|indexdb)/.+"}) without(type)
+    ```
+
+    Values above 0.5 indicate high churn. Fix by removing volatile labels.
+
+    **Retention not set**
+
+    By default, VictoriaMetrics retains data for 1 month. Set a shorter retention if you don't need all historical data:
+
+    ```sh
+    ./victoria-metrics \
+      -storageDataPath=/var/lib/victoria-metrics-data \
+      -retentionPeriod=30d
+    ```
+  </Accordion>
+
+  <Accordion title="Unexpected query results">
+    ### Symptoms
+
+    - Grafana panels show wrong values.
+    - Aggregations return fewer series than expected.
+    - `rate()` or `increase()` values look incorrect.
+
+    ### Diagnosis steps
+
+    **Simplify the query to isolate the problem**
+
+    Start by removing outer aggregations. For `sum(rate(http_requests_total[5m])) by (job)`:
+
+    1. Run `rate(http_requests_total[5m])` — check if individual series are correct.
+    2. Run `http_requests_total` — check raw counter values.
+    3. Add label filters to isolate the problematic series.
+
+    **Inspect raw samples**
+
+    Use the `Raw Query` tab in [VMUI](https://docs.victoriametrics.com/victoriametrics/single-server-victoriametrics/#vmui) or export data directly:
+
+    ```sh
+    # Single-node
+    curl 'http://localhost:8428/api/v1/export' \
+      -d 'match[]=http_requests_total' \
+      -d 'start=2024-01-25T00:00:00Z' \
+      -d 'end=2024-01-25T01:00:00Z' \
+      -d 'reduce_mem_usage=1'
+    ```
+
+    **Use query tracing**
+
+    ```sh
+    curl 'http://localhost:8428/api/v1/query_range?query=your_query&trace=1&start=...&end=...'
+    ```
+
+    **Disable response cache**
+
+    If you recently backfilled older data, the cache may be returning stale results. Disable it temporarily or reset it:
+
+    ```sh
+    curl http://localhost:8428/internal/resetRollupResultCache
+    ```
+  </Accordion>
+
+  <Accordion title="ZFS filesystem data corruption">
+    ### Symptoms
+
+    - Unexpected read errors on ZFS.
+    - Corrupted or inconsistent query results.
+    - Crashes or panics in storage components when reading from ZFS.
+
+    ### Fix
+
+    On some ZFS versions, mixing `mmap()` reads with `mincore()` syscalls can trigger a bug in the ZFS in-memory cache (ARC). Disable `mincore()`:
+
+    ```sh
+    ./victoria-metrics \
+      -storageDataPath=/path/to/zfs/data \
+      -fs.disableMincore
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Monitoring
+
+Proper monitoring is the best way to detect issues before they become incidents.
+
+<CardGroup cols={2}>
+  <Card title="Grafana dashboards" icon="chart-line">
+    Install the [official VictoriaMetrics dashboards](https://grafana.com/orgs/victoriametrics/dashboards) to monitor resource usage, slow inserts, churn rate, and query performance.
+  </Card>
+  <Card title="Alerting rules" icon="bell">
+    Use the [recommended alerting rules](https://github.com/VictoriaMetrics/VictoriaMetrics/tree/master/deployment/docker#alerts) to get notified about `TooHighSlowInsertsRate`, OOM risk, and other issues.
+  </Card>
+</CardGroup>
+
+<Tip>
+  If none of the steps above resolve your issue, [file a GitHub issue](https://github.com/VictoriaMetrics/VictoriaMetrics/issues/new/choose) with query examples, raw samples, and query traces attached. Avoid screenshots — text output from the API is much more useful for debugging.
+</Tip>

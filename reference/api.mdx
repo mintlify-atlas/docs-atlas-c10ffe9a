@@ -1,0 +1,389 @@
+---
+title: HTTP API reference
+description: Complete reference for the VictoriaMetrics HTTP API for data ingestion, querying, and management.
+---
+
+VictoriaMetrics exposes a Prometheus-compatible HTTP API on port `8428` (single-node) or via `vminsert`/`vmselect` components in cluster mode.
+
+## Querying API
+
+### Instant query
+
+```
+GET /api/v1/query
+```
+
+Executes a MetricsQL/PromQL expression at a single point in time.
+
+<ParamField query="query" type="string" required>
+  MetricsQL or PromQL expression to evaluate
+</ParamField>
+<ParamField query="time" type="string">
+  Evaluation timestamp. Defaults to `now`. Accepts Unix timestamp or relative time like `1h` (1 hour ago).
+</ParamField>
+<ParamField query="step" type="string">
+  Max lookback window for last raw sample. Defaults to `5m`.
+</ParamField>
+<ParamField query="timeout" type="string">
+  Query timeout. Defaults to the `-search.maxQueryDuration` flag value.
+</ParamField>
+
+**Example:**
+```bash
+curl 'http://localhost:8428/api/v1/query?query=up&time=2h'
+```
+
+---
+
+### Range query
+
+```
+GET /api/v1/query_range
+```
+
+Executes a MetricsQL/PromQL expression over a time range.
+
+<ParamField query="query" type="string" required>
+  MetricsQL or PromQL expression to evaluate
+</ParamField>
+<ParamField query="start" type="string" required>
+  Start of the time range. Unix timestamp or relative (e.g. `2h` means 2 hours ago).
+</ParamField>
+<ParamField query="end" type="string" required>
+  End of the time range. Unix timestamp or `now`.
+</ParamField>
+<ParamField query="step" type="string" required>
+  Query resolution step. E.g. `60s`, `5m`, `1h`.
+</ParamField>
+
+**Example:**
+```bash
+curl 'http://localhost:8428/api/v1/query_range?query=rate(http_requests_total[5m])&start=2h&end=now&step=1m'
+```
+
+---
+
+### Series metadata
+
+```
+GET /api/v1/series
+```
+
+Returns the list of time series matching the provided label selectors.
+
+<ParamField query="match[]" type="string" required>
+  Series selector. Can be specified multiple times.
+</ParamField>
+<ParamField query="start" type="string">
+  Start of the time range.
+</ParamField>
+<ParamField query="end" type="string">
+  End of the time range.
+</ParamField>
+
+**Example:**
+```bash
+curl 'http://localhost:8428/api/v1/series?match[]=up&match[]=process_cpu_seconds_total'
+```
+
+---
+
+### Label names
+
+```
+GET /api/v1/labels
+```
+
+Returns a list of all label names.
+
+**Example:**
+```bash
+curl 'http://localhost:8428/api/v1/labels'
+```
+
+---
+
+### Label values
+
+```
+GET /api/v1/label/<label_name>/values
+```
+
+Returns all values for a given label name.
+
+**Example:**
+```bash
+curl 'http://localhost:8428/api/v1/label/job/values'
+```
+
+---
+
+### TSDB status
+
+```
+GET /api/v1/status/tsdb
+```
+
+Returns cardinality statistics about stored time series. Useful for diagnosing high-cardinality issues.
+
+<ParamField query="topN" type="integer">
+  Number of top entries to return per category. Defaults to `10`.
+</ParamField>
+<ParamField query="date" type="string">
+  Date in `YYYY-MM-DD` format to query stats for. Defaults to today.
+</ParamField>
+
+**Example:**
+```bash
+curl 'http://localhost:8428/api/v1/status/tsdb?topN=20'
+```
+
+---
+
+## Data ingestion API
+
+### Prometheus remote write
+
+```
+POST /api/v1/write
+```
+
+Accepts Prometheus remote write protocol (protobuf-encoded). This is the standard endpoint used by Prometheus `remote_write` and vmagent.
+
+**Prometheus config:**
+```yaml
+remote_write:
+  - url: http://localhost:8428/api/v1/write
+```
+
+---
+
+### InfluxDB line protocol
+
+```
+POST /influx/write
+POST /write
+```
+
+Accepts [InfluxDB line protocol](https://docs.influxdata.com/influxdb/v1.8/write_protocols/line_protocol_tutorial/).
+
+**Example:**
+```bash
+curl -X POST 'http://localhost:8428/write' \
+  --data-binary 'measurement,tag1=val1 field1=1.23 1609459200000000000'
+```
+
+<ParamField query="db" type="string">
+  Maps to an extra label `db=<value>` on all ingested metrics.
+</ParamField>
+<ParamField query="extra_label" type="string">
+  Add extra labels. Can be specified multiple times: `extra_label=env=prod&extra_label=region=us-east`.
+</ParamField>
+
+---
+
+### OpenTelemetry
+
+```
+POST /opentelemetry/v1/metrics
+```
+
+Accepts [OTLP](https://opentelemetry.io/docs/reference/specification/protocol/otlp/) metrics in protobuf format.
+
+---
+
+### JSON line format
+
+```
+POST /api/v1/import
+```
+
+Accepts JSON lines, one metric per line.
+
+**Example:**
+```bash
+curl -X POST 'http://localhost:8428/api/v1/import' \
+  -H 'Content-Type: application/json' \
+  --data-binary '{"metric":{"__name__":"foo","job":"bar"},"values":[1.5,2.4],"timestamps":[1709856000000,1709856060000]}'
+```
+
+---
+
+### CSV import
+
+```
+POST /api/v1/import/csv
+```
+
+Accepts CSV data with configurable column mapping via the `format` query parameter.
+
+**Example:**
+```bash
+curl -X POST 'http://localhost:8428/api/v1/import/csv?format=2:metric:temperature,1:time:unix_ms,3:label:city' \
+  --data-binary '1609459200000,23.5,London
+1609459200000,19.2,Paris'
+```
+
+---
+
+### Native format import
+
+```
+POST /api/v1/import/native
+```
+
+Accepts data in VictoriaMetrics native binary format, as exported by `/api/v1/export/native`. Useful for fast bulk imports.
+
+---
+
+## Export API
+
+### Export in JSON format
+
+```
+GET /api/v1/export
+```
+
+Exports raw time series data in JSON line format.
+
+<ParamField query="match[]" type="string" required>
+  Series selector.
+</ParamField>
+<ParamField query="start" type="string">
+  Start timestamp.
+</ParamField>
+<ParamField query="end" type="string">
+  End timestamp.
+</ParamField>
+<ParamField query="max_rows_per_line" type="integer">
+  Max samples per JSON line. Defaults to unbounded.
+</ParamField>
+
+**Example:**
+```bash
+curl 'http://localhost:8428/api/v1/export?match[]=up&start=2h&end=now'
+```
+
+---
+
+### Export in native format
+
+```
+GET /api/v1/export/native
+```
+
+Exports in VictoriaMetrics native binary format. Most efficient for migration and backup purposes.
+
+---
+
+### Export in CSV format
+
+```
+GET /api/v1/export/csv
+```
+
+Exports data in CSV format.
+
+---
+
+## Snapshot API
+
+### Create snapshot
+
+```
+GET /snapshot/create
+```
+
+Creates an instant snapshot of the current data. Returns the snapshot name.
+
+```bash
+curl 'http://localhost:8428/snapshot/create'
+# {"status":"ok","snapshot":"20240101T120000-12345"}
+```
+
+### List snapshots
+
+```
+GET /snapshot/list
+```
+
+### Delete snapshot
+
+```
+GET /snapshot/delete?snapshot=<name>
+```
+
+---
+
+## Management API
+
+### Healthcheck
+
+```
+GET /health
+```
+
+Returns `OK` when the server is up and accepting requests.
+
+---
+
+### Internal metrics
+
+```
+GET /metrics
+```
+
+Returns VictoriaMetrics internal metrics in Prometheus exposition format. Useful for monitoring VictoriaMetrics itself with Grafana.
+
+---
+
+### Flags
+
+```
+GET /flags
+```
+
+Returns all command-line flags and their current values.
+
+---
+
+### Delete series
+
+```
+POST /api/v1/admin/tsdb/delete_series
+```
+
+Deletes all time series matching the provided selector.
+
+<Warning>
+  This operation is irreversible. Deleted data cannot be recovered unless you have a backup.
+</Warning>
+
+<ParamField query="match[]" type="string" required>
+  Series selector for deletion. Use a precise selector to avoid accidentally deleting unintended data.
+</ParamField>
+
+**Example:**
+```bash
+curl -X POST 'http://localhost:8428/api/v1/admin/tsdb/delete_series?match[]=job="stale-service"'
+```
+
+---
+
+## Cluster API
+
+In cluster mode, requests are sent to dedicated components:
+
+| Operation | Component | Default Port |
+|-----------|-----------|-------------|
+| Write (remote_write, InfluxDB, etc.) | vminsert | 8480 |
+| Query, export | vmselect | 8481 |
+| Internal storage | vmstorage | 8482 |
+
+**Cluster URL format:**
+```
+http://<vminsert>:8480/insert/<accountID>/api/v1/write
+http://<vmselect>:8481/select/<accountID>/prometheus/api/v1/query
+```
+
+Where `<accountID>` is a numeric tenant identifier (e.g. `0`).

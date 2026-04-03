@@ -1,0 +1,180 @@
+---
+title: "Cluster deployment"
+description: "Horizontal scaling with the VictoriaMetrics cluster architecture"
+---
+
+VictoriaMetrics cluster is a horizontally scalable version that splits responsibilities across three independent services. Each service scales independently and runs on the most suitable hardware.
+
+<Warning>
+  The cluster version is significantly more complex to operate than single-node. Use the [single-node version](/deployment/single-node) for ingestion rates below ~1 million data points per second. Single-node scales perfectly with CPU cores and RAM and supports [high-availability mode](/deployment/single-node#high-availability-setup). Think carefully before choosing the cluster version.
+</Warning>
+
+## Architecture overview
+
+VictoriaMetrics cluster uses a [shared-nothing architecture](https://en.wikipedia.org/wiki/Shared-nothing_architecture). The three component types are independent of each other and do not share data.
+
+| Component | Default port | Responsibility |
+|-----------|-------------|----------------|
+| `vmstorage` | `8482` (HTTP), `8400` (vminsert), `8401` (vmselect) | Stores raw time series data on disk. Returns queried data for a given time range and label filter set. Nodes do not communicate with each other. |
+| `vminsert` | `8480` | Accepts incoming metrics from agents (Prometheus remote write, InfluxDB, DataDog, etc.) and distributes them across `vmstorage` nodes using consistent hashing on metric name and all labels. |
+| `vmselect` | `8481` | Serves read queries (PromQL/MetricsQL). Fetches and merges data from all configured `vmstorage` nodes. |
+
+Because `vmstorage` nodes do not know about each other, adding or removing nodes does not require coordination between storage nodes, which simplifies scaling and maintenance.
+
+## When to use cluster
+
+Use the cluster version when:
+
+- Ingestion rate exceeds ~1 million data points per second
+- You need multi-tenancy with isolated data namespaces per account
+- You need independent horizontal scaling of the ingest and query paths
+- You require data replication across storage nodes
+
+## Minimum cluster setup
+
+A minimal cluster requires one node of each type:
+
+```bash
+# Start vmstorage
+./vmstorage-prod \
+  -retentionPeriod=3mo \
+  -storageDataPath=/var/lib/vmstorage
+
+# Start vminsert (points to vmstorage's vminsert port 8400)
+./vminsert-prod \
+  -storageNode=<vmstorage-host>:8400
+
+# Start vmselect (points to vmstorage's vmselect port 8401)
+./vmselect-prod \
+  -storageNode=<vmstorage-host>:8401
+```
+
+For production, run at least two nodes of each type. This allows the cluster to remain available while a single node is restarted or replaced.
+
+## URL format
+
+The cluster URL scheme separates the write and read paths and encodes the tenant identity in the path.
+
+**Write (vminsert on port 8480):**
+
+```
+http://<vminsert>:8480/insert/<accountID>/<suffix>
+```
+
+**Read (vmselect on port 8481):**
+
+```
+http://<vmselect>:8481/select/<accountID>/prometheus/<suffix>
+```
+
+Where `<accountID>` is an arbitrary 32-bit integer identifying the tenant (namespace). It can also be specified as `accountID:projectID` for finer-grained isolation.
+
+**Example write via Prometheus remote write:**
+
+```
+http://<vminsert>:8480/insert/0/prometheus/api/v1/write
+```
+
+**Example instant query:**
+
+```
+http://<vmselect>:8481/select/0/prometheus/api/v1/query?query=up
+```
+
+**VMUI (web interface):**
+
+```
+http://<vmselect>:8481/select/<accountID>/vmui/
+```
+
+## Multitenancy
+
+VictoriaMetrics cluster supports multiple isolated tenants. Tenants are identified by `accountID` or `accountID:projectID` in the request URL.
+
+Key facts about tenants:
+
+- Each `accountID` and `projectID` is an arbitrary 32-bit integer in the range `[0 .. 2^32)`.
+- Tenants are created automatically when the first data point is written.
+- Data for all tenants is spread evenly across `vmstorage` nodes.
+- Database performance does not depend on the number of tenants — only on the total number of active time series.
+- The list of tenants with ingested data is available at `http://<vmselect>:8481/admin/tenants`.
+
+**Multitenancy via labels:**
+
+`vminsert` also accepts data from multiple tenants at a single endpoint using special labels:
+
+```
+http://vminsert:8480/insert/multitenant/prometheus/api/v1/write
+```
+
+In this case, the `vm_account_id` and `vm_project_id` labels in incoming samples determine the target tenant. These labels are stripped before the data is forwarded to `vmstorage`.
+
+## Replication
+
+To enable replication, pass `-replicationFactor=N` to `vminsert`. This stores `N` copies of each ingested sample on `N` distinct `vmstorage` nodes.
+
+```bash
+./vminsert-prod \
+  -storageNode=vmstorage-1:8400 \
+  -storageNode=vmstorage-2:8400 \
+  -storageNode=vmstorage-3:8400 \
+  -replicationFactor=2
+```
+
+Pass the same `-replicationFactor=N` to `vmselect` so it returns complete responses when up to `N-1` `vmstorage` nodes are unavailable.
+
+<Note>
+  Replication multiplies storage requirements by the replication factor. For data durability, relying on replicated persistent disks (such as Google Compute persistent disks or AWS EBS) is more cost-efficient than VictoriaMetrics-level replication.
+</Note>
+
+## Load balancing
+
+Place an HTTP load balancer in front of `vminsert` and `vmselect` nodes. [vmauth](https://docs.victoriametrics.com/victoriametrics/vmauth/) is the recommended option — it integrates with the cluster URL format and stops routing to unhealthy nodes automatically.
+
+The routing rules for a load balancer in front of the cluster:
+
+- Requests starting with `/insert` → route to port `8480` on `vminsert` nodes
+- Requests starting with `/select` → route to port `8481` on `vmselect` nodes
+
+## Cluster availability
+
+The cluster remains available for ingestion and querying when some components are unavailable:
+
+- `vminsert` re-routes ingested data from unavailable `vmstorage` nodes to healthy ones.
+- `vmselect` continues serving queries when at least one `vmstorage` node is reachable, marking responses as partial (`"isPartial": true` in JSON) when some nodes are down. Pass `-search.denyPartialResponse` to `vmselect` to return errors instead of partial data.
+
+## Scaling
+
+Cluster performance scales both vertically and horizontally:
+
+- **Add more `vmstorage` nodes** to increase the number of active time series the cluster can handle. Prefer many small nodes over a few large ones — this reduces the per-node workload increase when a node becomes temporarily unavailable.
+- **Add more `vminsert` nodes** to increase maximum data ingestion throughput.
+- **Add more CPU/RAM to `vmselect` nodes** to improve performance for heavy queries over many time series.
+
+### Adding a vmstorage node
+
+1. Start the new `vmstorage` node with the same `-retentionPeriod` as existing nodes.
+2. Gradually restart all `vmselect` nodes with the new `vmstorage` address added to `-storageNode`.
+3. Gradually restart all `vminsert` nodes with the new `vmstorage` address added to `-storageNode`.
+
+## Cluster upgrade (zero downtime)
+
+Restart nodes one-by-one in the following order to avoid downtime:
+
+1. Restart `vmstorage` nodes
+2. Restart `vminsert` nodes
+3. Restart `vmselect` nodes
+
+This requires at least two nodes of each type, with enough spare capacity to handle the workload when one node is temporarily unavailable.
+
+## Monitoring
+
+All cluster components expose Prometheus-format metrics at `/metrics` on their HTTP port:
+
+| Component | Metrics port |
+|-----------|-------------|
+| `vminsert` | `8480` |
+| `vmselect` | `8481` |
+| `vmstorage` | `8482` |
+
+Use the [official Grafana dashboard for VictoriaMetrics cluster](https://grafana.com/grafana/dashboards/11176) to monitor the cluster.

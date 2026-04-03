@@ -1,0 +1,278 @@
+---
+title: "Backup and restore"
+description: "Create consistent backups of VictoriaMetrics data using vmbackup and restore them with vmrestore — supporting GCS, S3, Azure Blob Storage, and local filesystems."
+---
+
+VictoriaMetrics provides two dedicated tools for backup and restore:
+
+- **vmbackup** — creates backups from instant snapshots without stopping VictoriaMetrics.
+- **vmrestore** — restores data from a backup (VictoriaMetrics must be stopped during restore).
+
+Backups can be stored in GCS, S3, Azure Blob Storage, any S3-compatible store (MinIO, Ceph), or a local filesystem.
+
+<Note>
+  If you prefer not to manage backups manually, [VictoriaMetrics Cloud](https://console.victoriametrics.cloud/) handles backups and restores automatically.
+</Note>
+
+## Supported storage destinations
+
+| Storage | `-dst` / `-src` format |
+|---|---|
+| Google Cloud Storage | `gs://<bucket>/<path/to/backup>` |
+| Amazon S3 | `s3://<bucket>/<path/to/backup>` |
+| Azure Blob Storage | `azblob://<container>/<path/to/backup>` |
+| S3-compatible (MinIO, Ceph) | `s3://<bucket>/<path>` with `-customS3Endpoint` |
+| Local filesystem | `fs:///absolute/path/to/backup` |
+
+## Creating a backup
+
+<Steps>
+  <Step title="Create a snapshot">
+    vmbackup handles snapshot creation automatically via `-snapshot.createURL`. VictoriaMetrics creates an immutable snapshot, performs the backup, then deletes the snapshot — you do not need to stop the server.
+
+    For single-node:
+    ```sh
+    curl http://localhost:8428/snapshot/create
+    ```
+
+    Snapshots can also be managed manually. See [snapshot docs](https://docs.victoriametrics.com/victoriametrics/single-server-victoriametrics/#how-to-work-with-snapshots).
+  </Step>
+
+  <Step title="Run vmbackup">
+    Provide the data path, the snapshot creation URL, and the destination.
+
+    <Tabs>
+      <Tab title="GCS">
+        ```sh
+        ./vmbackup \
+          -storageDataPath=/var/lib/victoria-metrics-data \
+          -snapshot.createURL=http://localhost:8428/snapshot/create \
+          -dst=gs://<bucket>/<path/to/new/backup>
+        ```
+      </Tab>
+      <Tab title="S3">
+        ```sh
+        ./vmbackup \
+          -storageDataPath=/var/lib/victoria-metrics-data \
+          -snapshot.createURL=http://localhost:8428/snapshot/create \
+          -dst=s3://<bucket>/<path/to/new/backup>
+        ```
+      </Tab>
+      <Tab title="Azure Blob">
+        ```sh
+        ./vmbackup \
+          -storageDataPath=/var/lib/victoria-metrics-data \
+          -snapshot.createURL=http://localhost:8428/snapshot/create \
+          -dst=azblob://<container>/<path/to/new/backup>
+        ```
+      </Tab>
+      <Tab title="Local filesystem">
+        ```sh
+        ./vmbackup \
+          -storageDataPath=/var/lib/victoria-metrics-data \
+          -snapshot.createURL=http://localhost:8428/snapshot/create \
+          -dst=fs:///backups/victoria-metrics
+        ```
+      </Tab>
+    </Tabs>
+
+    <Note>
+      If vmbackup is interrupted, restart it with the same arguments — it resumes from where it stopped.
+    </Note>
+  </Step>
+</Steps>
+
+## Backup strategies
+
+<Tabs>
+  <Tab title="Full backup">
+    Creates a complete copy of all data. Use this as a baseline:
+
+    ```sh
+    ./vmbackup \
+      -storageDataPath=/var/lib/victoria-metrics-data \
+      -snapshot.createURL=http://localhost:8428/snapshot/create \
+      -dst=gs://<bucket>/backups/full-20240125
+    ```
+
+    To speed up a full backup using server-side copy from an existing backup, add `-origin`:
+
+    ```sh
+    ./vmbackup \
+      -storageDataPath=/var/lib/victoria-metrics-data \
+      -snapshot.createURL=http://localhost:8428/snapshot/create \
+      -dst=gs://<bucket>/backups/full-20240126 \
+      -origin=gs://<bucket>/backups/full-20240125
+    ```
+
+    This copies unchanged data server-side without transferring it through the local machine, saving time and bandwidth.
+  </Tab>
+
+  <Tab title="Incremental backup">
+    If `-dst` already contains a backup, vmbackup automatically uploads only the changed data:
+
+    ```sh
+    ./vmbackup \
+      -storageDataPath=/var/lib/victoria-metrics-data \
+      -snapshot.createURL=http://localhost:8428/snapshot/create \
+      -dst=gs://<bucket>/backups/latest
+    ```
+  </Tab>
+
+  <Tab title="Smart backup (recommended)">
+    Combines hourly incremental backups with daily full backups using server-side copy:
+
+    **Hourly** (run via cron every hour):
+    ```sh
+    ./vmbackup \
+      -storageDataPath=/var/lib/victoria-metrics-data \
+      -snapshot.createURL=http://localhost:8428/snapshot/create \
+      -dst=gs://<bucket>/latest
+    ```
+
+    **Daily** (run via cron once per day, when the hourly backup is not running):
+    ```sh
+    ./vmbackup \
+      -origin=gs://<bucket>/latest \
+      -dst=gs://<bucket>/$(date +%Y%m%d)
+    ```
+
+    This saves bandwidth on hourly backups (incremental) while preserving daily recovery points. Remember to remove old `YYYYMMDD` folders when they are no longer needed.
+  </Tab>
+</Tabs>
+
+## Cluster backup
+
+For a VictoriaMetrics cluster, run vmbackup on each `vmstorage` node and use a separate destination path per node:
+
+```sh
+# Node 1
+./vmbackup \
+  -storageDataPath=/var/lib/vmstorage-data \
+  -snapshot.createURL=http://vmstorage1:8482/snapshot/create \
+  -dst=gs://<bucket>/vmstorage-1
+
+# Node 2
+./vmbackup \
+  -storageDataPath=/var/lib/vmstorage-data \
+  -snapshot.createURL=http://vmstorage2:8482/snapshot/create \
+  -dst=gs://<bucket>/vmstorage-2
+
+# Node 3
+./vmbackup \
+  -storageDataPath=/var/lib/vmstorage-data \
+  -snapshot.createURL=http://vmstorage3:8482/snapshot/create \
+  -dst=gs://<bucket>/vmstorage-3
+```
+
+<Tip>
+  In Kubernetes, run vmbackup as a sidecar container in the same pod as `vmstorage` so it has direct access to the data volume.
+</Tip>
+
+## Restoring from a backup
+
+<Warning>
+  VictoriaMetrics must be **stopped** before running vmrestore. Do not attempt to restore to a running instance.
+</Warning>
+
+<Steps>
+  <Step title="Stop VictoriaMetrics">
+    ```sh
+    systemctl stop victoria-metrics
+    # or send SIGINT to the process
+    kill -SIGINT <pid>
+    ```
+  </Step>
+
+  <Step title="Run vmrestore">
+    ```sh
+    ./vmrestore \
+      -src=gs://<bucket>/<path/to/backup> \
+      -storageDataPath=/var/lib/victoria-metrics-data
+    ```
+
+    Existing files in `-storageDataPath` are replaced with files from the backup (similar to `rsync --delete`).
+
+    If vmrestore is interrupted, restart it with the same arguments — it resumes from the interruption point.
+  </Step>
+
+  <Step title="Restart VictoriaMetrics">
+    ```sh
+    systemctl start victoria-metrics
+    ```
+
+    Pass the same `-storageDataPath` to VictoriaMetrics that was used with vmrestore.
+  </Step>
+</Steps>
+
+### Restore examples
+
+<CodeGroup>
+  ```sh GCS
+  ./vmrestore \
+    -src=gs://<bucket>/backups/full-20240125 \
+    -storageDataPath=/var/lib/victoria-metrics-data
+  ```
+
+  ```sh S3
+  ./vmrestore \
+    -src=s3://<bucket>/backups/full-20240125 \
+    -storageDataPath=/var/lib/victoria-metrics-data
+  ```
+
+  ```sh Local filesystem
+  ./vmrestore \
+    -src=fs:///backups/victoria-metrics \
+    -storageDataPath=/var/lib/victoria-metrics-data
+  ```
+</CodeGroup>
+
+### Limit restore bandwidth
+
+If vmrestore consumes too much network bandwidth, throttle it:
+
+```sh
+./vmrestore \
+  -src=gs://<bucket>/backups/latest \
+  -storageDataPath=/var/lib/victoria-metrics-data \
+  -maxBytesPerSecond=50MB
+```
+
+## Scheduling automated backups
+
+Use cron to schedule regular backups. Example crontab for smart backups:
+
+```sh
+# Hourly incremental backup (runs at minute 0, not at midnight when daily runs)
+0 1-23 * * * /usr/local/bin/vmbackup \
+  -storageDataPath=/var/lib/victoria-metrics-data \
+  -snapshot.createURL=http://localhost:8428/snapshot/create \
+  -dst=gs://my-bucket/latest
+
+# Daily full backup via server-side copy (runs at midnight)
+0 0 * * * /usr/local/bin/vmbackup \
+  -origin=gs://my-bucket/latest \
+  -dst=gs://my-bucket/$(date +\%Y\%m\%d)
+```
+
+## vmbackupmanager (Enterprise)
+
+[vmbackupmanager](https://docs.victoriametrics.com/victoriametrics/vmbackupmanager/) is an Enterprise tool that automates smart backups — creating and rotating hourly, daily, weekly, and monthly backups without manual cron management.
+
+<Note>
+  Enterprise binaries can be evaluated for free. See the [Enterprise trial page](https://victoriametrics.com/products/enterprise/trial/).
+</Note>
+
+## Providing credentials
+
+Credentials for cloud storage can be passed via environment variables instead of command-line flags. See [vmbackup credential docs](https://docs.victoriametrics.com/victoriametrics/vmbackup/#providing-credentials-via-env-variables) for details on AWS, GCS, and Azure authentication.
+
+For S3-compatible storage, set a custom endpoint:
+
+```sh
+./vmbackup \
+  -storageDataPath=/var/lib/victoria-metrics-data \
+  -snapshot.createURL=http://localhost:8428/snapshot/create \
+  -dst=s3://my-bucket/backup \
+  -customS3Endpoint=http://minio:9000
+```

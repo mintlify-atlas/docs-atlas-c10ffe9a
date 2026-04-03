@@ -1,0 +1,106 @@
+---
+title: Prometheus integration
+description: Send metrics from Prometheus to VictoriaMetrics via remote_write, scrape exporters, and migrate from Prometheus.
+---
+
+VictoriaMetrics integrates with Prometheus as a [remote storage backend](https://prometheus.io/docs/operating/integrations/#remote-endpoints-and-storage) and exposes a Prometheus-compatible querying API.
+
+## Remote write configuration
+
+To send data from Prometheus to VictoriaMetrics, add the following to your Prometheus config file:
+
+```yaml
+remote_write:
+  - url: http://<victoriametrics-addr>:8428/api/v1/write
+```
+
+Replace `<victoriametrics-addr>` with the VictoriaMetrics hostname or IP address.
+
+For the cluster version, use the vminsert address instead:
+
+```text
+http://<vminsert-addr>:8480/insert/<tenant>/prometheus
+```
+
+Replace `<vminsert-addr>` with the hostname or IP address of the vminsert service, and `<tenant>` based on your [multitenancy settings](https://docs.victoriametrics.com/victoriametrics/cluster-victoriametrics/#multitenancy).
+
+After updating the config, apply it by reloading Prometheus:
+
+```bash
+kill -HUP `pidof prometheus`
+```
+
+<Note>
+Prometheus stores incoming data locally **and** sends a copy to remote storage. If the remote storage is unavailable, data remains accessible locally for the duration set in `--storage.tsdb.retention.time`.
+</Note>
+
+## Sending from multiple Prometheus instances
+
+If you run more than one Prometheus instance, add `external_labels` to the `global` section of each config so time series from different instances can be distinguished:
+
+```yaml
+global:
+  external_labels:
+    datacenter: dc-123
+```
+
+This attaches `datacenter=dc-123` to every sample sent to remote storage. Use a unique value per Prometheus instance so you can filter and group time series by it.
+
+## Tuning for high-volume Prometheus
+
+For Prometheus servers handling 200k+ samples per second, tune the `queue_config` settings:
+
+```yaml
+remote_write:
+  - url: http://<victoriametrics-addr>:8428/api/v1/write
+    queue_config:
+      max_samples_per_send: 10000
+      capacity: 20000
+      max_shards: 30
+```
+
+<Tip>
+Using remote write can increase Prometheus memory usage by around 25%. If memory is too high, reduce `max_samples_per_send` and `capacity` — these two parameters are closely coupled, so adjust them together.
+</Tip>
+
+## Prometheus querying API compatibility
+
+VictoriaMetrics exposes a Prometheus-compatible HTTP API, so any tool that queries Prometheus can query VictoriaMetrics without modification. This includes:
+
+- Grafana (via the Prometheus datasource)
+- `promtool`
+- Alert managers and recording rule evaluators
+
+The API is available at `http://<victoriametrics-addr>:8428`.
+
+## Migration from Prometheus
+
+<Steps>
+  <Step title="Configure remote_write">
+    Add the `remote_write` block to your Prometheus config pointing to VictoriaMetrics. Prometheus will begin forwarding all new samples immediately.
+  </Step>
+  <Step title="Backfill historical data (optional)">
+    Use [vmctl](https://docs.victoriametrics.com/victoriametrics/vmctl/) to migrate existing Prometheus data stored in its local TSDB into VictoriaMetrics.
+  </Step>
+  <Step title="Switch queries to VictoriaMetrics">
+    Update your Grafana datasource and alerting configuration to point at the VictoriaMetrics query endpoint instead of Prometheus.
+  </Step>
+  <Step title="Decommission Prometheus (optional)">
+    Once you confirm data is flowing correctly, you can reduce Prometheus retention or replace it with [vmagent](https://docs.victoriametrics.com/victoriametrics/vmagent/) — a lighter-weight scraping agent that also supports remote_write.
+  </Step>
+</Steps>
+
+<Note>
+Upgrade Prometheus to v2.12.0 or newer before using remote_write. Earlier versions have known issues with this feature.
+</Note>
+
+## Alternatives to Prometheus
+
+<CardGroup cols={2}>
+  <Card title="vmagent" icon="bolt" href="https://docs.victoriametrics.com/victoriametrics/vmagent/">
+    A lightweight scraping agent that supports Prometheus-compatible scrape configs and remote_write, with lower resource usage than Prometheus.
+  </Card>
+  <Card title="vmalert" icon="bell" href="https://docs.victoriametrics.com/victoriametrics/vmalert/">
+    A drop-in replacement for Prometheus alerting and recording rules, integrated with VictoriaMetrics.
+  </Card>
+</CardGroup>

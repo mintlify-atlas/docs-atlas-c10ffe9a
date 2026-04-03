@@ -1,0 +1,302 @@
+---
+title: "Stream aggregation"
+description: "Aggregate incoming metrics in streaming mode before they are written to storage — reducing cardinality, downsampling high-frequency data, and replacing StatsD-style counters."
+---
+
+Stream aggregation lets [vmagent](https://docs.victoriametrics.com/victoriametrics/vmagent/) and single-node VictoriaMetrics aggregate incoming [samples](https://docs.victoriametrics.com/victoriametrics/keyconcepts/#raw-samples) **by time** and **by labels** before data is written to storage. Aggregation applies to all metrics received via any [supported ingestion protocol](https://docs.victoriametrics.com/victoriametrics/single-server-victoriametrics/#how-to-import-time-series-data) and to metrics scraped from Prometheus-compatible targets.
+
+<Note>
+  By default, stream aggregation ignores timestamps on input samples — it expects that ingested samples have timestamps close to the current time.
+</Note>
+
+## Use cases
+
+<CardGroup cols={2}>
+  <Card title="StatsD alternative" icon="chart-bar">
+    Count, sum, and compute quantiles over event-based metrics without running a separate StatsD daemon.
+  </Card>
+  <Card title="Recording rules alternative" icon="bolt">
+    Pre-aggregate expensive histogram queries at ingestion time instead of computing them on every alert evaluation.
+  </Card>
+  <Card title="Reduce stored samples" icon="database">
+    Downsample high-frequency series to one sample per interval to cut disk usage and speed up queries.
+  </Card>
+  <Card title="Reduce stored series" icon="filter">
+    Drop high-cardinality labels (e.g. `path`, `user`) by aggregating them away before storage.
+  </Card>
+</CardGroup>
+
+## Configuration format
+
+Stream aggregation is configured via a YAML file. Pass the path to VictoriaMetrics or vmagent using the `-streamAggr.config` flag.
+
+Each rule in the config file is a YAML object with the following fields:
+
+| Field | Required | Description |
+|---|---|---|
+| `match` | yes | [Series selector](https://docs.victoriametrics.com/victoriametrics/keyconcepts/#filtering) or list of selectors to match input metrics |
+| `interval` | yes | Flush interval — how often aggregated results are written to storage |
+| `outputs` | yes | List of [aggregation functions](#aggregation-functions) to apply |
+| `without` | no | Labels to remove from the aggregated output |
+| `by` | no | Labels to keep in the aggregated output (all others are dropped) |
+
+### Example config
+
+```yaml
+# Count hits and clicks every 30 seconds
+- match: '{__name__=~"hits|clicks"}'
+  interval: 30s
+  outputs: [count_samples]
+
+# Downsample counter metrics to 5-minute resolution
+- match: '{__name__=~".+_total"}'
+  interval: 5m
+  outputs: [total]
+
+# Downsample all other metrics, keeping min/max/sum/count
+- match: '{__name__!~".+_total"}'
+  interval: 5m
+  outputs: [count_samples, sum_samples, min, max]
+
+# Aggregate histogram buckets, dropping the instance label
+- match: 'http_request_duration_seconds_bucket'
+  interval: 5m
+  without: [instance]
+  outputs: [total]
+```
+
+## Aggregation functions
+
+<AccordionGroup>
+  <Accordion title="count_samples">
+    Counts the number of input samples received during the interval. Useful for event-based metrics where each sample represents one event.
+
+    ```yaml
+    - match: '{__name__=~"hits|clicks"}'
+      interval: 30s
+      outputs: [count_samples]
+    ```
+
+    Output metric names:
+    ```
+    hits:30s_count_samples   <count>
+    clicks:30s_count_samples <count>
+    ```
+  </Accordion>
+
+  <Accordion title="sum_samples">
+    Sums all input sample values received during the interval. Useful when an application sends irregular gauge values that represent cumulative counts.
+
+    ```yaml
+    - match: '{__name__=~"hits|clicks"}'
+      interval: 1m
+      outputs: [sum_samples]
+    ```
+
+    Output metric names:
+    ```
+    hits:1m_sum_samples   <sum>
+    clicks:1m_sum_samples <sum>
+    ```
+  </Accordion>
+
+  <Accordion title="total">
+    Calculates the total increase of monotonically increasing counters during the interval. Designed for `_total` suffixed counter metrics.
+
+    ```yaml
+    - match: '{__name__=~".+_total"}'
+      interval: 5m
+      outputs: [total]
+    ```
+
+    Output metric name:
+    ```
+    some_metric_total:5m_total
+    ```
+  </Accordion>
+
+  <Accordion title="min / max">
+    Returns the minimum or maximum sample value seen during the interval.
+
+    ```yaml
+    - match: '{__name__!~".+_total"}'
+      interval: 5m
+      outputs: [min, max]
+    ```
+
+    Output metric names:
+    ```
+    some_metric:5m_min
+    some_metric:5m_max
+    ```
+  </Accordion>
+
+  <Accordion title="quantiles">
+    Calculates pre-defined percentiles over all input samples in the interval. Useful for latency and size measurements.
+
+    ```yaml
+    - match:
+        - request_duration_seconds
+        - response_size_bytes
+      interval: 30s
+      outputs: ["quantiles(0.50, 0.99)"]
+    ```
+
+    Output metric names:
+    ```
+    request_duration_seconds:30s_quantiles{quantile="0.50"} <value>
+    request_duration_seconds:30s_quantiles{quantile="0.99"} <value>
+    response_size_bytes:30s_quantiles{quantile="0.50"}      <value>
+    response_size_bytes:30s_quantiles{quantile="0.99"}      <value>
+    ```
+  </Accordion>
+
+  <Accordion title="histogram_bucket">
+    Computes VictoriaMetrics histogram buckets over input samples. Use this instead of `quantiles` when you need dynamic bucket boundaries.
+
+    ```yaml
+    - match:
+        - request_duration_seconds
+        - response_size_bytes
+      interval: 60s
+      outputs: [histogram_bucket]
+    ```
+
+    Output metric names:
+    ```
+    request_duration_seconds:60s_histogram_bucket{vmrange="start1...end1"} <count>
+    request_duration_seconds:60s_histogram_bucket{vmrange="start2...end2"} <count>
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Output metric naming
+
+Aggregated output metric names follow this pattern:
+
+```
+<input_metric_name>:<interval>_<output_name>
+```
+
+For example, a rule matching `http_requests_total` with `interval: 30s` and `outputs: [total]` produces:
+
+```
+http_requests_total:30s_total
+```
+
+When `without` is specified, the dropped label names are included in the output name:
+
+```
+http_requests_total:30s_without_path_user_total
+```
+
+## Aggregating by labels
+
+Use `without` to drop specific labels from the output, or `by` to keep only specific labels. All other labels are then aggregated together.
+
+<Tabs>
+  <Tab title="Drop labels (without)">
+    Remove `path` and `user` labels from `http_requests_total`, aggregating all values that share the same remaining labels:
+
+    ```yaml
+    - match: 'http_requests_total'
+      interval: 30s
+      without: [path, user]
+      outputs: [total]
+    ```
+
+    Output metric name:
+    ```
+    http_requests_total:30s_without_path_user_total
+    ```
+  </Tab>
+  <Tab title="Keep labels (by)">
+    Keep only the `job` and `instance` labels, dropping everything else:
+
+    ```yaml
+    - match: 'http_requests_total'
+      interval: 30s
+      by: [job, instance]
+      outputs: [total]
+    ```
+  </Tab>
+</Tabs>
+
+## StatsD alternative
+
+Stream aggregation can replace [StatsD](https://github.com/statsd/statsd) for counting and aggregating event-based metrics. Metrics are sent via any [supported push protocol](https://docs.victoriametrics.com/victoriametrics/single-server-victoriametrics/#how-to-import-time-series-data) directly to VictoriaMetrics or vmagent.
+
+For example, if an advertising server sends `hits{some="labels"} 1` and `clicks{some="labels"} 1` per event, the following config counts them per 30-second window:
+
+```yaml
+- match: '{__name__=~"hits|clicks"}'
+  interval: 30s
+  outputs: [count_samples]
+```
+
+<Note>
+  Stream aggregation currently works with all supported push protocols. StatsD's own wire format (UDP counters/gauges/timers) is not a supported input protocol.
+</Note>
+
+## Recording rules alternative
+
+Stream aggregation can pre-compute expensive histogram queries at ingestion time, avoiding slow alert evaluation. For example, instead of running this expensive alerting query:
+
+```metricsql
+histogram_quantile(0.99, sum(increase(http_request_duration_seconds_bucket[5m])) without (instance)) > 0.5
+```
+
+Use this stream aggregation rule to pre-aggregate at ingest time:
+
+```yaml
+- match: 'http_request_duration_seconds_bucket'
+  interval: 5m
+  without: [instance]
+  outputs: [total]
+```
+
+Then rewrite the alerting rule to use the pre-aggregated series:
+
+```metricsql
+histogram_quantile(0.99, last_over_time(http_request_duration_seconds_bucket:5m_without_instance_total[5m])) > 0.5
+```
+
+This query is significantly faster because it scans far fewer time series.
+
+<Tip>
+  Set `interval` to a value at least several times higher than your scrape or push interval for best results.
+</Tip>
+
+## Deduplication
+
+If `-streamAggr.dedupInterval` is set, out-of-order samples received within the configured interval are treated as duplicates and ignored. This is useful when multiple agents send overlapping data to the same VictoriaMetrics instance.
+
+## Enabling stream aggregation
+
+<Steps>
+  <Step title="Create the config file">
+    Write your aggregation rules to a YAML file, e.g. `/etc/vm/stream-aggr.yaml`.
+  </Step>
+  <Step title="Start VictoriaMetrics with the config flag">
+    ```sh
+    ./victoria-metrics \
+      -storageDataPath=/var/lib/victoria-metrics \
+      -streamAggr.config=/etc/vm/stream-aggr.yaml
+    ```
+
+    For vmagent:
+    ```sh
+    ./vmagent \
+      -remoteWrite.url=http://victoriametrics:8428/api/v1/write \
+      -streamAggr.config=/etc/vm/stream-aggr.yaml
+    ```
+  </Step>
+  <Step title="Reload config without restart">
+    Send a `SIGHUP` signal to the process or call the reload endpoint:
+    ```sh
+    kill -HUP <pid>
+    # or
+    curl http://localhost:8428/-/reload
+    ```
+  </Step>
+</Steps>

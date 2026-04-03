@@ -1,0 +1,294 @@
+---
+title: "Docker deployment"
+description: "Run VictoriaMetrics using Docker and Docker Compose"
+---
+
+VictoriaMetrics provides official Docker images for both the single-node and cluster versions. The images are published to [Docker Hub](https://hub.docker.com/r/victoriametrics/victoria-metrics/) and [Quay](https://quay.io/repository/victoriametrics/victoria-metrics).
+
+## Quick start with docker run
+
+<CodeGroup>
+
+```bash single-node
+docker run -d \
+  --name victoria-metrics \
+  -p 8428:8428 \
+  -v /var/lib/victoria-metrics:/storage \
+  victoriametrics/victoria-metrics:v1.139.0 \
+  --storageDataPath=/storage \
+  --httpListenAddr=:8428 \
+  --retentionPeriod=1mo
+```
+
+```bash cluster (vmstorage)
+docker run -d \
+  --name vmstorage \
+  -p 8482:8482 \
+  -p 8400:8400 \
+  -p 8401:8401 \
+  -v /var/lib/vmstorage:/storage \
+  victoriametrics/vmstorage:v1.139.0-cluster \
+  --storageDataPath=/storage \
+  --retentionPeriod=1mo
+```
+
+</CodeGroup>
+
+## Docker Compose: single-node stack
+
+The following Docker Compose configuration runs VictoriaMetrics single-node together with vmagent, vmalert, Alertmanager, and Grafana. It is taken directly from the [official deployment directory](https://github.com/VictoriaMetrics/VictoriaMetrics/blob/master/deployment/docker/compose-vm-single.yml).
+
+```yaml
+services:
+  vmagent:
+    image: victoriametrics/vmagent:v1.139.0
+    depends_on:
+      - "victoriametrics"
+    ports:
+      - 8429:8429
+    volumes:
+      - vmagentdata:/vmagentdata
+      - ./prometheus-vm-single.yml:/etc/prometheus/prometheus.yml
+    command:
+      - "--promscrape.config=/etc/prometheus/prometheus.yml"
+      - "--remoteWrite.url=http://victoriametrics:8428/api/v1/write"
+    restart: always
+
+  victoriametrics:
+    image: victoriametrics/victoria-metrics:v1.139.0
+    ports:
+      - 8428:8428
+      - 8089:8089
+      - 8089:8089/udp
+      - 2003:2003
+      - 2003:2003/udp
+      - 4242:4242
+    volumes:
+      - vmdata:/storage
+    command:
+      - "--storageDataPath=/storage"
+      - "--graphiteListenAddr=:2003"
+      - "--opentsdbListenAddr=:4242"
+      - "--httpListenAddr=:8428"
+      - "--influxListenAddr=:8089"
+      - "--vmalert.proxyURL=http://vmalert:8880"
+    restart: always
+
+  grafana:
+    image: grafana/grafana:12.2.0
+    depends_on:
+      - "victoriametrics"
+    ports:
+      - 3000:3000
+    restart: always
+    volumes:
+      - grafanadata:/var/lib/grafana
+
+  vmalert:
+    image: victoriametrics/vmalert:v1.139.0
+    depends_on:
+      - "victoriametrics"
+      - "alertmanager"
+    ports:
+      - 8880:8880
+    volumes:
+      - ./rules/alerts.yml:/etc/alerts/alerts.yml
+    command:
+      - "--datasource.url=http://victoriametrics:8428/"
+      - "--remoteRead.url=http://victoriametrics:8428/"
+      - "--remoteWrite.url=http://vmagent:8429/"
+      - "--notifier.url=http://alertmanager:9093/"
+      - "--rule=/etc/alerts/*.yml"
+    restart: always
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    volumes:
+      - ./alertmanager.yml:/config/alertmanager.yml
+    command:
+      - "--config.file=/config/alertmanager.yml"
+    ports:
+      - 9093:9093
+    restart: always
+
+volumes:
+  vmagentdata: {}
+  vmdata: {}
+  grafanadata: {}
+```
+
+**Access points after startup:**
+
+| Service | URL |
+|---------|-----|
+| VictoriaMetrics (HTTP API + VMUI) | `http://localhost:8428/vmui` |
+| Grafana | `http://localhost:3000` |
+| vmalert | `http://localhost:8428/vmalert` |
+| vmagent | `http://localhost:8429` |
+
+## Docker Compose: cluster stack
+
+The cluster Compose file runs two `vmstorage`, two `vminsert`, and two `vmselect` nodes, with vmauth acting as a load balancer. It is taken directly from [compose-vm-cluster.yml](https://github.com/VictoriaMetrics/VictoriaMetrics/blob/master/deployment/docker/compose-vm-cluster.yml).
+
+```yaml
+services:
+  vmstorage-1:
+    image: victoriametrics/vmstorage:v1.139.0-cluster
+    volumes:
+      - strgdata-1:/storage
+    command:
+      - "--storageDataPath=/storage"
+    restart: always
+
+  vmstorage-2:
+    image: victoriametrics/vmstorage:v1.139.0-cluster
+    volumes:
+      - strgdata-2:/storage
+    command:
+      - "--storageDataPath=/storage"
+    restart: always
+
+  vminsert-1:
+    image: victoriametrics/vminsert:v1.139.0-cluster
+    depends_on:
+      - "vmstorage-1"
+      - "vmstorage-2"
+    command:
+      - "--storageNode=vmstorage-1:8400"
+      - "--storageNode=vmstorage-2:8400"
+    restart: always
+
+  vminsert-2:
+    image: victoriametrics/vminsert:v1.139.0-cluster
+    depends_on:
+      - "vmstorage-1"
+      - "vmstorage-2"
+    command:
+      - "--storageNode=vmstorage-1:8400"
+      - "--storageNode=vmstorage-2:8400"
+    restart: always
+
+  vmselect-1:
+    image: victoriametrics/vmselect:v1.139.0-cluster
+    depends_on:
+      - "vmstorage-1"
+      - "vmstorage-2"
+    command:
+      - "--storageNode=vmstorage-1:8401"
+      - "--storageNode=vmstorage-2:8401"
+      - "--vmalert.proxyURL=http://vmalert:8880"
+    restart: always
+
+  vmselect-2:
+    image: victoriametrics/vmselect:v1.139.0-cluster
+    depends_on:
+      - "vmstorage-1"
+      - "vmstorage-2"
+    command:
+      - "--storageNode=vmstorage-1:8401"
+      - "--storageNode=vmstorage-2:8401"
+      - "--vmalert.proxyURL=http://vmalert:8880"
+    restart: always
+
+  vmauth:
+    image: victoriametrics/vmauth:v1.139.0
+    depends_on:
+      - "vmselect-1"
+      - "vmselect-2"
+    volumes:
+      - ./auth-vm-cluster.yml:/etc/auth.yml
+    command:
+      - "--auth.config=/etc/auth.yml"
+    ports:
+      - 8427:8427
+    restart: always
+
+  vmagent:
+    image: victoriametrics/vmagent:v1.139.0
+    depends_on:
+      - "vmauth"
+    ports:
+      - 8429:8429
+    volumes:
+      - vmagentdata:/vmagentdata
+      - ./prometheus-vm-cluster.yml:/etc/prometheus/prometheus.yml
+    command:
+      - "--promscrape.config=/etc/prometheus/prometheus.yml"
+      - "--remoteWrite.url=http://vmauth:8427/insert/0/prometheus/api/v1/write"
+    restart: always
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    volumes:
+      - ./alertmanager.yml:/config/alertmanager.yml
+    command:
+      - "--config.file=/config/alertmanager.yml"
+    ports:
+      - 9093:9093
+    restart: always
+
+volumes:
+  vmagentdata: {}
+  strgdata-1: {}
+  strgdata-2: {}
+  grafanadata: {}
+```
+
+**Access points after startup:**
+
+| Service | URL |
+|---------|-----|
+| vmauth (write + read proxy) | `http://localhost:8427` |
+| VMUI (via vmauth) | `http://localhost:8427/select/0/prometheus/vmui/` |
+| Grafana | `http://localhost:3000` |
+| vmagent | `http://localhost:8429` |
+
+## Starting the environments
+
+The official repository includes Makefile targets for starting and stopping these environments. Clone the repository and run from the repository root:
+
+```bash
+# Single-node stack
+make docker-vm-single-up
+make docker-vm-single-down
+
+# Cluster stack
+make docker-vm-cluster-up
+make docker-vm-cluster-down
+```
+
+<Note>
+  All `make` commands must be run from the root of the [VictoriaMetrics repository](https://github.com/VictoriaMetrics/VictoriaMetrics). The `*-down` targets remove all attached volumes, including stored metrics and Grafana dashboards.
+</Note>
+
+## Volume mounts and port reference
+
+### Single-node port mapping
+
+| Host port | Container port | Protocol | Description |
+|-----------|---------------|----------|-------------|
+| `8428` | `8428` | HTTP | Main API, VMUI, metrics |
+| `2003` | `2003` | TCP/UDP | Graphite plaintext ingestion |
+| `4242` | `4242` | TCP | OpenTSDB ingestion |
+| `8089` | `8089` | TCP/UDP | InfluxDB line protocol |
+
+### Cluster image tags
+
+Cluster images use the `-cluster` suffix in the image tag:
+
+```
+victoriametrics/vminsert:v1.139.0-cluster
+victoriametrics/vmselect:v1.139.0-cluster
+victoriametrics/vmstorage:v1.139.0-cluster
+```
+
+## Environment variables
+
+All VictoriaMetrics components support referencing environment variables inside command-line flags using `%{ENV_VAR}` syntax. For example:
+
+```bash
+docker run victoriametrics/victoria-metrics:v1.139.0 \
+  -metricsAuthKey=%{METRICS_AUTH_KEY}
+```
+
+To use environment variable names as flags directly, pass `-envflag.enable` and optionally set `-envflag.prefix=VM_` so that flags can be set as environment variables with that prefix.

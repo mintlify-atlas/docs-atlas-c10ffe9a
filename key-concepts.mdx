@@ -1,0 +1,396 @@
+---
+title: Key concepts
+description: Understanding metrics, time series, data model, and queries in VictoriaMetrics
+---
+
+## Data model
+
+### What is a metric
+
+A metric is a numeric measure or observation of something. Common uses include:
+
+- Checking how a system behaves over a time period
+- Correlating behaviour changes with other measurements
+- Observing or forecasting trends
+- Triggering alerts when a metric exceeds a threshold
+
+### Structure of a metric
+
+Consider a metric named `requests_total` that tracks how many requests an application serves. You can be more specific — `requests_success_total` for successful requests, or `request_errors_total` for failures. Choosing a metric name is important: it should clarify what is being measured to anyone who reads it, just like a variable name in code.
+
+#### Labels
+
+Every metric can carry additional metadata as label-value pairs:
+
+```
+requests_total{path="/", code="200"}
+requests_total{path="/", code="403"}
+```
+
+The set of labels in curly braces provides context — which `path` was requested and with what `code`. Label values are always strings. VictoriaMetrics uses a **schemaless** data model: there is no need to define metric names or their labels in advance. You can add or change ingested metrics at any time.
+
+The metric name is itself a label with the special name `__name__`. The following three forms are equivalent:
+
+```
+requests_total{path="/", code="200"}
+{__name__="requests_total", path="/", code="200"}
+{"requests_total", path="/", code="200"}
+```
+
+#### Time series
+
+A combination of a metric name and its labels defines a **time series**. For example, `requests_total{path="/", code="200"}` and `requests_total{path="/", code="403"}` are two distinct time series because they differ in the `code` label value.
+
+The number of unique time series directly affects database resource usage.
+
+#### Cardinality
+
+The total number of unique time series is called **cardinality**. A very large number of unique time series is called **high cardinality** and can increase resource usage. Avoid using volatile values (session IDs, request IDs, etc.) as label values, since each unique value creates a new time series.
+
+#### Raw samples
+
+Each time series consists of an arbitrary number of `(value, timestamp)` data points, called **raw samples**, sorted by timestamp. Values are stored as `float64`. Timestamps use millisecond precision.
+
+A raw sample in [Prometheus text exposition format](https://github.com/prometheus/docs/blob/main/content/docs/instrumenting/exposition_formats.md#text-based-format) looks like this:
+
+```
+requests_total{path="/", code="200"} 123 4567890
+```
+
+- `requests_total{path="/", code="200"}` — identifies the time series
+- `123` — the sample value
+- `4567890` — the optional Unix timestamp in milliseconds; if omitted, the current time is used
+
+#### Time series resolution
+
+Resolution is the minimum interval between raw samples for a given time series. For the pull model, resolution equals `scrape_interval`. For the push model, resolution is the interval between timestamps sent by the client.
+
+```
+requests_total{path="/health", code="200"}  1  1676297640
+requests_total{path="/health", code="200"}  2  1676297670
+requests_total{path="/health", code="200"}  3  1676297700
+requests_total{path="/health", code="200"}  4  1676297730
+```
+
+This series has a resolution of 30 seconds. Keep resolution consistent across a series, since some MetricsQL functions expect it.
+
+---
+
+## Types of metrics
+
+VictoriaMetrics does not enforce metric types at the storage level — the type is a convention that describes how the metric was measured. There are four common types.
+
+### Counter
+
+A counter counts events. Its value only increases (or resets to zero when the process restarts). In code, a counter is a variable you **increment** each time something happens.
+
+Common MetricsQL functions for counters:
+
+- `rate(requests_total)` — average per-second rate of increase
+- `increase(requests_total[1h])` — total increase over the last hour
+
+Use the `_total`, `_sum`, or `_count` suffix in counter metric names.
+
+### Gauge
+
+A gauge measures a value that can go up or down — memory usage, temperature, queue depth. In code, a gauge is a variable you **set** to a specific value as it changes.
+
+```
+process_resident_memory_anon_bytes{instance="localhost:8428"}  12345678
+```
+
+### Histogram
+
+A histogram is a set of counter metrics with `vmrange` or `le` labels that define measurement boundaries (buckets). Each observed value increments the corresponding bucket counter.
+
+```
+vm_rows_read_per_query_bucket{vmrange="4.084e+02...4.642e+02"} 2
+vm_rows_read_per_query_bucket{vmrange="5.275e+02...5.995e+02"} 1
+vm_rows_read_per_query_bucket{vmrange="8.799e+02...1.000e+03"} 1
+vm_rows_read_per_query_sum 15582
+vm_rows_read_per_query_count 11
+```
+
+Use `histogram_quantile` to estimate percentiles from histogram buckets:
+
+```promql
+histogram_quantile(0.99, sum(increase(vm_rows_read_per_query_bucket[1h])) by (vmrange))
+```
+
+Calculate the average value over a window using the `_sum` and `_count` counters:
+
+```promql
+increase(vm_rows_read_per_query_sum[5m]) / increase(vm_rows_read_per_query_count[5m])
+```
+
+<Note>
+  Grafana does not understand `vmrange` label buckets natively. Use the `prometheus_buckets()` MetricsQL function to convert them to `le`-labelled buckets before building heatmaps in Grafana.
+</Note>
+
+### Summary
+
+A summary is similar to a histogram but calculates quantiles on the client side, so the exposition format already contains pre-calculated quantile values:
+
+```
+go_gc_duration_seconds{quantile="0"}    0
+go_gc_duration_seconds{quantile="0.25"} 0
+go_gc_duration_seconds{quantile="0.5"}  0
+go_gc_duration_seconds{quantile="0.75"} 8.0696e-05
+go_gc_duration_seconds{quantile="1"}    0.001222168
+go_gc_duration_seconds_sum   0.015077078
+go_gc_duration_seconds_count 83
+```
+
+<Warning>
+  Summaries have significant limitations: you cannot aggregate quantiles across multiple instances, calculate quantiles other than the pre-defined ones, or compute quantiles over an arbitrary time range. Prefer histograms when you need flexible aggregation.
+</Warning>
+
+---
+
+## Write data
+
+VictoriaMetrics supports both **push** and **pull** data collection models.
+
+<Tabs>
+  <Tab title="Push model">
+    In the push model, the client (application) regularly sends collected metrics to the server. The client decides when and where to send data.
+
+    ```bash
+    curl -d '{"metric":{"__name__":"foo","job":"node_exporter"},"values":[0,1,2],"timestamps":[1549891472010,1549891487724,1549891503438]}' \
+      -X POST 'http://localhost:8428/api/v1/import'
+    ```
+
+    **Advantages:**
+    - No need to configure VictoriaMetrics with the locations of monitored applications
+    - No need for VictoriaMetrics to have network access to each application
+    - No complex service discovery required
+
+    **Trade-offs:**
+    - Each application must be configured with the monitoring system's address and push interval
+    - Harder to distinguish between an application going down and metrics delivery failure
+    - Applications can overload the monitoring system by pushing too frequently
+  </Tab>
+  <Tab title="Pull model">
+    In the pull model, the monitoring system decides when and where to scrape metrics from. VictoriaMetrics or vmagent periodically scrapes HTTP endpoints exposed by applications (scrape targets).
+
+    Configure scraping by pointing VictoriaMetrics at a `prometheus.yml`:
+
+    ```bash
+    victoria-metrics-prod -promscrape.config=/path/to/prometheus.yml
+    ```
+
+    The scrape targets and their status are visible at `http://victoriametrics:8428/targets`.
+
+    **Advantages:**
+    - Easier to debug — the `up == 0` query instantly shows unavailable targets
+    - Monitoring system controls scrape frequency, making load predictable
+    - Applications do not need to know about the monitoring system
+
+    **Trade-offs:**
+    - The monitoring system needs network access to each application
+    - Requires service discovery configuration for dynamic environments
+  </Tab>
+</Tabs>
+
+---
+
+## Query data
+
+VictoriaMetrics exposes an HTTP API compatible with the [Prometheus querying API](https://prometheus.io/docs/prometheus/latest/querying/api/). The API has two primary query handlers.
+
+### Instant query
+
+An instant query evaluates an expression at a single point in time:
+
+```
+GET | POST /api/v1/query?query=...&time=...&step=...&timeout=...
+```
+
+<AccordionGroup>
+  <Accordion title="Parameters">
+    <ParamField path="query.query" type="string" required>
+      A MetricsQL expression to evaluate.
+    </ParamField>
+    <ParamField path="query.time" type="string">
+      Timestamp at which to evaluate the query. Defaults to `now()`. Accepts Unix timestamps, RFC3339, or relative durations such as `now-5m`.
+    </ParamField>
+    <ParamField path="query.step" type="string" default="5m">
+      Lookbehind window for locating the most recent raw sample when no sample exists at the exact requested time. Defaults to `5m`.
+    </ParamField>
+    <ParamField path="query.timeout" type="string">
+      Query timeout. For example, `timeout=5s`. Defaults to `-search.maxQueryDuration`.
+    </ParamField>
+  </Accordion>
+</AccordionGroup>
+
+**Example:** Get the value of `foo_bar` at a specific timestamp:
+
+```bash
+curl "http://localhost:8428/api/v1/query?query=foo_bar&time=2022-05-10T08:03:00.000Z"
+```
+
+```json
+{
+  "status": "success",
+  "data": {
+    "resultType": "vector",
+    "result": [
+      {
+        "metric": { "__name__": "foo_bar" },
+        "value": [1652169780, "3"]
+      }
+    ]
+  }
+}
+```
+
+If there is no raw sample at the exact requested timestamp, VictoriaMetrics returns the closest sample recorded before that time (within the `step` window).
+
+**Use instant queries for:**
+- Getting the last recorded value of a metric
+- Rollup functions such as `count_over_time`
+- Alert and recording rule evaluation
+- Stat and Table panels in Grafana
+
+### Range query
+
+A range query evaluates an expression at every `step` interval between `start` and `end`:
+
+```
+GET | POST /api/v1/query_range?query=...&start=...&end=...&step=...&timeout=...
+```
+
+<AccordionGroup>
+  <Accordion title="Parameters">
+    <ParamField path="query.query" type="string" required>
+      A MetricsQL expression to evaluate.
+    </ParamField>
+    <ParamField path="query.start" type="string" required>
+      Start of the time range. Accepts Unix timestamps, RFC3339, or relative durations.
+    </ParamField>
+    <ParamField path="query.end" type="string">
+      End of the time range. Defaults to the current time.
+    </ParamField>
+    <ParamField path="query.step" type="string" default="5m">
+      Interval between evaluation points. The query runs at `start`, `start+step`, `start+2*step`, and so on.
+    </ParamField>
+    <ParamField path="query.timeout" type="string">
+      Query timeout. For example, `timeout=5s`.
+    </ParamField>
+  </Accordion>
+</AccordionGroup>
+
+**Example:** Get values for `foo_bar` over an 18-minute window with 1-minute steps:
+
+```bash
+curl "http://localhost:8428/api/v1/query_range?query=foo_bar&step=1m&start=2022-05-10T07:59:00.000Z&end=2022-05-10T08:17:00.000Z"
+```
+
+The response is a `"resultType": "matrix"` payload containing one `(timestamp, value)` pair per step per matching series.
+
+<Tip>
+  Range queries fill gaps using the most recent raw sample before each evaluation point. This is expected behaviour — it reflects missed scrapes or push intervals. If you need to export raw uninterpolated samples, use the [export APIs](https://docs.victoriametrics.com/victoriametrics/single-server-victoriametrics/#how-to-export-time-series).
+</Tip>
+
+**Use range queries for:**
+- Plotting metric graphs over time
+- Correlating changes between multiple metrics
+- Observing trends and rate of change
+
+---
+
+## MetricsQL
+
+MetricsQL is VictoriaMetrics' query language. It is backward-compatible with PromQL and extends it with additional functions and capabilities.
+
+### Filtering
+
+Select a metric by name:
+
+```promql
+foo_bar
+```
+
+Filter by label value using `=` (exact match), `!=` (negative match), `=~` (regex match), or `!~` (negative regex):
+
+```promql
+requests_total{code="200"}
+requests_total{code=~"2.*"}
+requests_total{code=~"200", path="/home"}
+```
+
+Filter by multiple metric names using a regex on `__name__`:
+
+```promql
+{__name__=~"requests_(error|success)_total"}
+```
+
+Use `or` to select series matching any of multiple filter groups:
+
+```promql
+{job="app1",env="prod" or job="app2",env="dev"}
+```
+
+### Arithmetic and comparison
+
+MetricsQL supports `+`, `-`, `*`, `/`, `%`, `^` for arithmetic, and `==`, `!=`, `>`, `>=`, `<`, `<=` for comparisons.
+
+Calculate the percentage of error requests:
+
+```promql
+(requests_error_total / (requests_error_total + requests_success_total)) * 100
+```
+
+Return only processes where memory exceeds 100 MB:
+
+```promql
+process_resident_memory_bytes > 100*1024*1024
+```
+
+### Aggregation
+
+Aggregate across time series, grouped by label:
+
+```promql
+sum(process_resident_memory_bytes) by (job)
+```
+
+### Rates and increases
+
+Use `rate()` for the average per-second increase of a counter:
+
+```promql
+rate(node_network_receive_bytes_total[5m])
+```
+
+Use `increase()` for the total growth over a window:
+
+```promql
+increase(requests_total[1h])
+```
+
+<Warning>
+  Apply `rate()` and `increase()` only to counters. Applying them to gauges produces undefined results.
+</Warning>
+
+---
+
+## Frequently asked questions
+
+<AccordionGroup>
+  <Accordion title="Why does a range query return more points than there are raw samples?">
+    A range query is an instant query executed independently at each step interval. When no raw sample exists at a particular step, VictoriaMetrics returns the most recent raw sample recorded before that point (within a lookbehind window). These are called ephemeral data points and are indistinguishable from real ones in the response. This behaviour models missed scrapes in the pull model.
+  </Accordion>
+  <Accordion title="What is high cardinality and why does it matter?">
+    High cardinality means a large number of unique time series. It increases memory and CPU usage because VictoriaMetrics must maintain an index entry for every unique label combination. The most common cause is using volatile values (user IDs, session IDs, request IDs) as label values. Each unique value creates a new time series that persists in the index.
+  </Accordion>
+  <Accordion title="Does VictoriaMetrics enforce a schema for metrics?">
+    No. VictoriaMetrics is schemaless. You can ingest metrics with any name and any set of labels without prior definition. New label keys and values are accepted dynamically. By default, VictoriaMetrics limits each measurement to 30 labels (configurable via `-maxLabelsPerTimeseries`) and each label value to 4 KiB (configurable via `-maxLabelValueLen`).
+  </Accordion>
+  <Accordion title="What is the default query latency offset?">
+    By default, VictoriaMetrics does not return samples written in the last 30 seconds. This `-search.latencyOffset` prevents inconsistent results caused by partially-scraped intervals. You can override it per query using the `latency_offset` query argument.
+  </Accordion>
+  <Accordion title="Can I use both push and pull models at the same time?">
+    Yes. Many installations use both simultaneously. A common pattern is to deploy [vmagent](https://docs.victoriametrics.com/victoriametrics/vmagent/) as a lightweight scraping agent (pull) while also accepting direct metric pushes from applications over the HTTP API or InfluxDB line protocol. vmagent can also relay scraped metrics to multiple remote storage destinations.
+  </Accordion>
+</AccordionGroup>
